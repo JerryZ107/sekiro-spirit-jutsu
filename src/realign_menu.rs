@@ -3,7 +3,7 @@ use crate::{
     core::{RealignCfg, RealignSwitch, realign_cfg_from_text, split_cfg_key_value},
     hook_util, menu_probe,
 };
-use RealignSwitch::{CameraLock, Guard, Sprint};
+use RealignSwitch::{CameraLock, Guard, InteractGrapple, Sprint};
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::c_void,
@@ -33,7 +33,7 @@ static TICK: OnceLock<Tick> = OnceLock::new();
 static CONFIG: OnceLock<PathBuf> = OnceLock::new();
 // The game retains a byte pointer at widget+7d0. Only its menu thread
 // touches that byte. Publish a separate snapshot for gameplay.
-const ROWS: [RealignSwitch; 3] = [CameraLock, Sprint, Guard];
+const ROWS: [RealignSwitch; 4] = [CameraLock, Sprint, Guard, InteractGrapple];
 static MENU: [AtomicU8; ROWS.len()] = [const { AtomicU8::new(0) }; ROWS.len()];
 const UNINITIALIZED: u8 = 0xff;
 static LIVE: AtomicU8 = AtomicU8::new(UNINITIALIZED);
@@ -42,6 +42,7 @@ impl RealignSwitch {
     fn name(self) -> &'static str {
         match self {
             Guard => "防御回正",
+            InteractGrapple => "互动键钩锁",
             CameraLock => "锁定视角朝向",
             Sprint => "冲刺回正",
         }
@@ -50,6 +51,7 @@ impl RealignSwitch {
     fn help(self) -> windows::core::PCWSTR {
         match self {
             Guard => w!("未锁定且无方向输入时，防御或弹反使角色面向镜头前方"),
+            InteractGrapple => w!("互动键同步模拟钩锁键的按下、长按和松开，模拟输入不参与搓招"),
             CameraLock => w!("角色朝向镜头水平前方，镜头仍可自由转动，锁定敌人时优先朝向敌人"),
             Sprint => w!("未锁定且无方向输入时，按住冲刺使角色面向镜头前方"),
         }
@@ -160,6 +162,7 @@ unsafe fn append(page: usize, row: RealignSwitch, byte: &AtomicU8) {
             // Native strings borrow their UTF-16 storage after the constructor returns.
             labels[0x40 / 8] = match row {
                 Guard => w!("防御回正"),
+                InteractGrapple => w!("互动键钩锁"),
                 CameraLock => w!("锁定视角朝向"),
                 Sprint => w!("冲刺回正"),
             }
@@ -293,7 +296,8 @@ mod tests {
             ..Default::default()
         };
         let mut text = String::from("回正冷却: 83帧\n");
-        for mask in (0..8).chain((0..8).rev()) {
+        let masks = 0..(1 << ROWS.len());
+        for mask in masks.clone().chain(masks.rev()) {
             let expected = snapshot(cfg, mask);
             for (i, row) in ROWS.into_iter().enumerate() {
                 let on = mask & (1 << i) != 0;
@@ -302,13 +306,13 @@ mod tests {
                 assert_eq!(realign_cfg_from_text(&text), cfg);
             }
             assert_eq!(cfg, expected);
-            assert_eq!(text.lines().count(), 4);
+            assert_eq!(text.lines().count(), ROWS.len() + 1);
         }
     }
 
     #[test]
     fn old_config_names_round_trip_independently() {
-        let text = "防御回正朝向: 开\n锁定视角朝向: 开\n冲刺回正朝向: 开\n攻击回正: 开\n回正冷却: 47\n";
+        let text = "防御回正朝向: 开\n锁定视角朝向: 开\n冲刺回正朝向: 开\n攻击回正: 开\n回正冷却: 47\n互动键钩锁: 开\n";
         for (i, row) in ROWS.into_iter().enumerate() {
             let disabled = edited(text, row, false);
             let cfg = realign_cfg_from_text(&disabled);
@@ -319,7 +323,7 @@ mod tests {
                         cooldown: 47,
                         ..Default::default()
                     },
-                    7 ^ (1 << i)
+                    15 ^ (1 << i)
                 )
             );
             assert_eq!(edited(&disabled, row, true), text);

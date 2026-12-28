@@ -622,6 +622,12 @@ impl Mod {
             _ => {}
         }
 
+        // Only the game sees the synthetic input, after all combo handling.
+        let reserved = (self.combat_art.combo_suppress_mask | self.sidestep_suppressed)
+            & GRAPPLE != 0
+            || matches!(self.prosthetic.hold_tool_tail, Some(ToolTail::Grapple));
+        input_handler.action = simulate_grapple(input_handler.action, self.realign.interact_grapple && !reserved);
+
         if crate::features::facing_probe::pseudo_lock::virtual_active() {
             input_handler.action = mark_virtual_action(input_handler.action);
         }
@@ -638,6 +644,19 @@ impl Mod {
         ) {
             crate::features::facing_probe::turn_if_unlocked();
         }
+    }
+}
+
+// 0x1407EFC23 and 0x1407EFCC3 set ACTION_ARM_WIRE_SHOOT (bit 3) and
+// its companion (bit 29). PROCESS_INPUT derives edges and duration from
+// consecutive samples. Never overwrite history or clear a manual grapple.
+const NATIVE_GRAPPLE: u64 = (1 << 3) | GRAPPLE;
+
+fn simulate_grapple(action: u64, enabled: bool) -> u64 {
+    if enabled && action & INTERACT != 0 {
+        action | NATIVE_GRAPPLE
+    } else {
+        action
     }
 }
 
@@ -773,6 +792,7 @@ where
 /// Which situations realign the facing to the camera's forward direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RealignCfg {
+    pub interact_grapple: bool,
     pub camera_lock: bool,
     /// Blocking / deflecting.
     pub guard: bool,
@@ -785,6 +805,7 @@ pub struct RealignCfg {
 impl Default for RealignCfg {
     fn default() -> Self {
         Self {
+            interact_grapple: true,
             guard: false,
             camera_lock: false,
             sprint: false,
@@ -823,12 +844,13 @@ fn parse_cfg_u16(raw: &str) -> Option<u16> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RealignSwitch {
-    CameraLock, Guard, Sprint,
+    CameraLock, Guard, Sprint, InteractGrapple,
 }
 
 impl RealignSwitch {
     pub(crate) fn parse(key: &str) -> Option<Self> {
         Some(match key {
+            "互动键钩锁" | "交互键钩锁" => Self::InteractGrapple,
             "防御回正" | "防御回正朝向" | "防御朝向回正" | "deflect realign" | "deflect realign enabled" | "pre-turn w" => Self::Guard,
             "锁定视角朝向" | "视角锁定朝向" | "镜头朝向锁定" | "lock camera facing"
             | "lock camera facing enabled" | "camera lock" | "pseudo lock" => Self::CameraLock,
@@ -840,6 +862,7 @@ impl RealignSwitch {
     pub(crate) fn field(self, cfg: &mut RealignCfg) -> &mut bool {
         match self {
             Self::Guard => &mut cfg.guard,
+            Self::InteractGrapple => &mut cfg.interact_grapple,
             Self::CameraLock => &mut cfg.camera_lock,
             Self::Sprint => &mut cfg.sprint,
         }
@@ -888,6 +911,38 @@ mod availability_tests {
 
     fn key(tokens: &[ArtToken]) -> u16 {
         pack_tokens(tokens)
+    }
+
+    #[test]
+    fn interact_simulates_grapple_without_combo_edges() {
+        let mut frame = ActionFrame::default();
+        let mut previous = 0u64;
+        let pair = 0x2000_0008;
+        for (raw, down, up) in [(INTERACT, pair, 0), (INTERACT, 0, 0), (0, 0, pair), (INTERACT, pair, 0)] {
+            // InputHandler contains only integers and byte arrays.
+            let mut input: game::InputHandler = unsafe { std::mem::zeroed() };
+            input.action = raw | JUMP;
+            frame.update(&input, false, false, false, false, false);
+            let output = simulate_grapple(input.action, true);
+            assert!(!frame.held(ArtToken::Grapple));
+            assert!(!frame.pressed(ArtToken::Grapple));
+            assert_eq!(frame.held(ArtToken::Interact), raw != 0);
+            assert_eq!(output & !pair, input.action);
+            assert_eq!(output & pair, if raw != 0 { pair } else { 0 });
+            assert_eq!(output & !previous & pair, down);
+            assert_eq!(previous & !output & pair, up);
+            previous = output;
+        }
+    }
+
+    #[test]
+    fn interact_simulation_respects_manual_grapple_and_suppression() {
+        for raw in [0, JUMP, NATIVE_GRAPPLE, INTERACT, INTERACT | NATIVE_GRAPPLE] {
+            assert_eq!(simulate_grapple(raw, false), raw);
+        }
+        assert_eq!(simulate_grapple(JUMP, true), JUMP);
+        assert_eq!(simulate_grapple(NATIVE_GRAPPLE, true), NATIVE_GRAPPLE);
+        assert_eq!(simulate_grapple(INTERACT | NATIVE_GRAPPLE, true), INTERACT | NATIVE_GRAPPLE);
     }
 
     #[test]
