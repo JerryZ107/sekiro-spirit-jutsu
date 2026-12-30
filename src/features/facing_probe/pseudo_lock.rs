@@ -1,7 +1,7 @@
 //! Always-on pseudo lock-on.
 //!
 //! While the lock target manager reports no real target, the player is pointed
-//! at a virtual target ten units ahead of the player along the camera's
+//! at a virtual target five units ahead of the player along the camera's
 //! forward direction, using the same three fields the native lock manager
 //! writes: `ChrIns + 0x1070` (locked), `ChrIns + 0x1080` (lock point) and the
 //! inverted `ChrCtrl + 0x2D1`. The engine's locked branches then handle facing,
@@ -31,7 +31,7 @@ pub(super) const PLAYER_LOCKED_OFFSET: usize = 0x1070;
 const PLAYER_LOCK_POINT_OFFSET: usize = 0x1080;
 /// `ChrCtrl + 0x2D1`: 1 keeps the unlocked movement branch, 0 allows the locked one.
 const CHR_CTRL_LOCKED_OFFSET: usize = 0x2D1;
-const TARGET_DISTANCE: f32 = 10.0;
+const TARGET_DISTANCE: f32 = 5.0;
 
 /// Native `ChrIns` helpers the locked aim branch calls for its origin and
 /// height; reusing them keeps the virtual point on the exact same baseline.
@@ -176,7 +176,7 @@ mod tests {
             let point = virtual_point(Point([12., 3., -17., 1.]), 1.6, yaw).unwrap();
             let [x, y, z, w] = point.0;
             assert_eq!((y, w), (4.6, 1.));
-            assert!(((x - 12.).hypot(z + 17.) - TARGET_DISTANCE).abs() < 1e-5);
+            assert!(((x - 12.).hypot(z + 17.) - 5.0).abs() < 1e-5);
             let native = (x - 12.).atan2(z + 17.) + PI;
             assert!(wrap_pi(native - (yaw + PI)).abs() < 1e-5);
         }
