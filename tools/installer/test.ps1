@@ -69,9 +69,10 @@ $original=[IO.File]::ReadAllText("$dir/modengine.ini")
 'preserve' | Set-Content "$dir/battle_instinct_keybinds.json"
 Run install en
 foreach ($rel in 'menu/hi/01_common.sblytbnd.dcx','menu/hi/01_common.tpf.dcx') {
-    Check ((Test-Path "$mod/$rel") -and !(Test-Path "$dir/$rel")) "missing bundled atlas output $rel"
+    Check (!(Test-Path "$mod/$rel")) "unexpected atlas override $rel"
 }
-Check (!(Test-Path "$mod/bi_tab_atlas.enable")) 'atlas must work without a developer marker'
+$shop="$mod/menu/03_001_shop.gfx"
+Check ((Hash $shop) -eq '0E968EF9AD521A18F6C66DCB6984AA640CD6E0AC985C256FE0BE459C34D1114E') 'unexpected shop patch'
 Check ((Hash "$dir/dinput8_other_2.dll") -eq $proxy -and (Hash "$dir/dinput8_other.dll") -eq $occupied) 'proxy name collision'
 Check ((Hash "$dir/dinput8_modengine.dll") -eq $engineHash) 'missing engine'
 $patched=[IO.File]::ReadAllText("$dir/modengine.ini")

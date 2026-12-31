@@ -79,11 +79,22 @@ partial class Setup
         List<string> resources = [.. Actions];
         string atlasFlag = mods + "/disable_bi_tab_atlas.enable";
         watch.Add(atlasFlag);
-        bool moveTabs = Observe(atlasFlag) == "-";
+        bool fixTabs = Observe(atlasFlag) == "-";
+        List<string> retired = [];
         foreach (string r in Resources)
         {
             var n = mods + "/" + r;
-            if (TabAtlas.Contains(r) && !moveTabs && !state.files.ContainsKey(n)) continue;
+            if (TabAtlas.Contains(r) || r == Shop && !fixTabs)
+            {
+                if (!state.files.TryGetValue(n, out var prior)) continue;
+                var current = Observe(n);
+                Require(current == "-" || current == prior.hash || current == prior.original,
+                    "菜单文件已被其他修改替换，无法安全还原：" + n);
+                if (current != "-") Queue(n, Backup(prior));
+                state.files.Remove(n);
+                retired.Add(n);
+                continue;
+            }
             watch.Add(n);
             var h = Observe(n);
             var e = state.files.GetValueOrDefault(n);
@@ -93,7 +104,10 @@ partial class Setup
             {
                 watch.Add(r);
                 source = Observe(r) != "-" ? Local(r) : Path.Combine(work, "base", r);
-                if (!File.Exists(source)) continue;
+                if (!File.Exists(source)) {
+                    Require(r != Shop, "缺少商店菜单：" + r);
+                    continue;
+                }
             }
             Copy(source, Path.Combine(tree, r));
             resources.Add(r);
@@ -121,7 +135,6 @@ partial class Setup
         if (Observe(noEditor) == "-") Tool(mods, "bi-stage.exe", tree);
         else Tool(mods, "bi-stage.exe", tree, "--no-editor");
         Environment.SetEnvironmentVariable("PATH", game + ";" + Environment.GetEnvironmentVariable("PATH"));
-        if (moveTabs) RelocateTabs(tree);
         var mapping = new Skills(tree, work).Apply(state.maps.GetValueOrDefault(mods), others);
         PatchPaper(Path.Combine(tree, Param), config);
         foreach (var r in resources) Install(mods + "/" + r, Path.Combine(tree, r));
@@ -134,6 +147,13 @@ partial class Setup
         if (mode == "install") { item.installs++; state.installCount++; }
         state.lang = lang;
         Record(changes.Keys);
+        // A retired resource can be restored to an existing third-party file.
+        // Keep its rollback hash, but close ownership in the journal in either case.
+        foreach (var n in retired)
+        {
+            state.batches.TryAdd(batch, new());
+            state.batches[batch][n] = new(changes.ContainsKey(n) ? observed[n] : "-", "-");
+        }
         Save(mods);
         if (!CI.Equals(mods, active)) return;
         watch.Add(mods + "/" + Marker);

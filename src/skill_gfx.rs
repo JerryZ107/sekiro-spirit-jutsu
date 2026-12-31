@@ -119,6 +119,33 @@ fn resize(mut file: Vec<u8>, padding: usize) -> Result<Vec<u8>> {
 pub(super) fn transform(file: &[u8], enable: bool) -> Result<Vec<u8>> {
     patch(file, enable, 7)
 }
+// The shop and inventory reference the same external images. Match the
+// inventory's logical height without touching placement or atlas contents.
+#[allow(dead_code)]
+pub(super) fn fix_shop_tabs(file: &[u8]) -> Result<Vec<u8>> {
+    ensure!(file.len() > 12 && file.starts_with(b"GFX\x0b"), "invalid shop GFX");
+    let start = 12 + (5 + 4 * (file[8] >> 3) as usize).div_ceil(8);
+    let end = u32::from_le_bytes(file[4..8].try_into()?) as usize;
+    let list = tags(file.get(start..end).context("invalid shop GFX length")?)?;
+    let mut out = file.to_vec();
+    for name in ["MENU_TB_Item", "MENU_TB_valuable", "MENU_TB_Material"] {
+        let mut found = list.iter().filter(|t| {
+            t.kind == 1009 && t.body.get(10) == Some(&(name.len() as u8))
+                && t.body.get(11..11 + name.len()) == Some(name.as_bytes())
+        });
+        let t = found.next().with_context(|| format!("missing shop image {name}"))?;
+        let tail = &t.body[11 + name.len()..];
+        ensure!(
+            found.next().is_none() && t.body[2..6] == [0, 0, 13, 0]
+                && word(&t.body[6..]) == 140 && matches!(word(&t.body[8..]), 140 | 142)
+                && tail.first() == Some(&((name.len() + 4) as u8))
+                && &tail[1..] == format!("{name}.tga").as_bytes(),
+            "incompatible shop image {name}"
+        );
+        out[offset(file, t.body) + 8] = 142;
+    }
+    Ok(out)
+}
 pub(super) fn transform_picker(file: &[u8], enable: bool) -> Result<Vec<u8>> {
     patch(file, enable, 9)
 }
@@ -815,6 +842,34 @@ fn scaled(out: &mut Vec<u8>, depth: u16, id: u16, x: i32, y: i32, sx: (i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shop_height_only() -> Result<()> {
+        let mut file = b"GFX\x0b".to_vec();
+        file.resize(13, 0);
+        let mut heights = Vec::new();
+        for (i, name) in ["MENU_TB_Arm", "MENU_TB_Material", "MENU_TB_Item", "MENU_TB_valuable"]
+            .into_iter().enumerate()
+        {
+            let mut body = vec![i as u8, 0, 0, 0, 13, 0, 140, 0, 140, 0, name.len() as u8];
+            body.extend(name.as_bytes());
+            body.push((name.len() + 4) as u8);
+            body.extend(format!("{name}.tga").as_bytes());
+            emit(&mut file, 1009, &body);
+            heights.push(file.len() - body.len() + 8);
+        }
+        file.extend([0, 0]);
+        let mut file = resize(file, 0)?;
+        let fixed = fix_shop_tabs(&file)?;
+        for &h in &heights[1..] {
+            file[h] = 142;
+        }
+        assert_eq!(fixed, file);
+        assert_eq!(fix_shop_tabs(&fixed)?, fixed);
+        file[heights[2]] = 155;
+        assert!(fix_shop_tabs(&file).is_err());
+        Ok(())
+    }
 
     fn inventory_state(file: &[u8]) -> Result<&[u8]> {
         let start = 12 + (5 + 4 * (file[8] >> 3) as usize).div_ceil(8);

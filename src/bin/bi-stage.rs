@@ -32,6 +32,16 @@ fn main() -> Result<()> {
         ensure!(patch(&merged, editor).context(resource.clone())? == merged, "{resource}: invalid GFX merge");
         fs::write(path, merged).context(resource)?;
     }
+    let shop = "menu/03_001_shop.gfx";
+    let path = root.join(shop);
+    if path.try_exists()? {
+        let input = fs::read(&path)?;
+        let output = skill_gfx::fix_shop_tabs(&input).context(shop)?;
+        if output != input {
+            ensure!(skill_gfx::fix_shop_tabs(&output)? == output, "{shop}: invalid tab correction");
+            fs::write(path, output)?;
+        }
+    }
     let script = "action/script/c0000_transition.hks";
     let path = root.join(script);
     let input = fs::read_to_string(&path).context(script)?;

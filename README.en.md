@@ -4,7 +4,7 @@
 
 ## 1. MOD Changelog
 
-The first three Inventory category icons now align correctly in the high-resolution menu. The fix is enabled by default and requires no manual unpacking. If a custom menu atlas conflicts, create an empty file named `disable_bi_tab_atlas.enable` in the affected mod folder and run the installer again to skip this fix.
+The first three Inventory category icons now align correctly. The fix changes only three icon heights in the shop menu. When upgrading, the installer rolls back the previous changes to the shared high-resolution texture atlas. To skip the fix, create an empty file named `disable_bi_tab_atlas.enable` in the affected mod folder and run the installer again.
 
 Select a Combat Art in Skills or Equipment, or a Prosthetic Tool in Inventory. Press **F** to reach the third details page and edit its combo. The floating editor and F6/F7 shortcuts have been removed.
 
