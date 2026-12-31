@@ -10,9 +10,8 @@ use crate::{
     features::{
         combat_art::{
             ART_INPUT_PAUSE_DURATION, ATTACK_SUPRESSION_DURATION, BLOCK_INJECTION_DURATION, CombatArt, CombatArtState,
-            Countdown, EMPOWERED_MORTAL_DRAW, HIGH_MONK, ICHIMONJI, ICHIMONJI_DOUBLE, MORTAL_DRAW, PRAYING_STRIKES,
-            PRAYING_STRIKES_EXORCISM, SENPO_LEAPING_KICKS, SHADOWFALL, SHADOWRUSH, SLOT_SWAP_SETTLE_DURATION,
-            art_fallback, combat_art_slot_matches, combo_action_mask, set_combat_art,
+            Countdown, EquipResult, PendingEquip, SLOT_SWAP_SETTLE_DURATION, art_fallback, combo_action_mask,
+            get_equipped_combat_art_item_id, passage_to_reversal, FLOATING_PASSAGE, NIGHTJAR_REVERSAL,
         },
         deathblow_paper,
         emblem_cap::Emblem,
@@ -158,7 +157,7 @@ impl Mod {
         self.combat_art.queue_flush_left = 0;
         self.combat_art.queue_flush_skip_tick = false;
         self.combat_art.cur_art = None;
-        self.combat_art.attack_delay = 0;
+        self.combat_art.swapout_countdown = Countdown::zero();
         self.prosthetic.prosthetic_delay = 0;
         self.combat_art.injected_blocks = 0;
         self.disable_block = false;
@@ -175,6 +174,8 @@ impl Mod {
     /// Gameplay processing is paused (menu/overlay): stop forcing the pseudo
     /// lock so the next gameplay frame re-arms it from the current switch.
     pub fn pause_facing(&mut self) {
+        self.combat_art.clear_fire();
+        self.combat_art.clear_queued();
         crate::features::facing_probe::pseudo_lock::set_enabled(false);
     }
 
@@ -260,7 +261,6 @@ impl Mod {
         let using_tool = self.action_frame.use_prosthetic();
         let jumping = self.action_frame.held(ArtToken::Jump);
         let dodging = self.action_frame.dodging();
-        let attacked_just_now = self.action_frame.pressed(ArtToken::Attack);
         let blocked_just_now = self.action_frame.pressed(ArtToken::Block);
         let used_tool_just_now = self.action_frame.use_prosthetic_pressed();
 
@@ -312,6 +312,10 @@ impl Mod {
                     log::debug!("ASHINA_SIDESTEP combo={key:#x} side={side:?}");
                 }
                 Some(Release::Tool(uid)) => {
+                    if self.combat_art.pending_equip.is_some() {
+                        self.combat_art.clear_fire();
+                        self.combat_art.clear_queued();
+                    }
                     if let Some(tail) = prosthetic::tool_tail_of_key(key) {
                         if !self.prosthetic.arm_tool(uid, tail, &self.config) {
                             log::debug!("TOOL_ARM_FAIL uid={uid} tail={tail:?}");
@@ -340,7 +344,7 @@ impl Mod {
         let external_dodge = dodging && !combo_owns_sprint;
         if external_jump || external_dodge {
             if self.combat_art.fire_busy() {
-                log::debug!(
+                log::info!(
                     "ART_ABORT external_jump={} external_dodge={}",
                     external_jump,
                     external_dodge
@@ -368,15 +372,9 @@ impl Mod {
 
         /***** query the desired combat art *****/
         let mut performed_block_free_art_just_now = false;
-        let performed_art_just_now = sidestep.is_none() && blocking && attacked_just_now && !late_rl_rejected;
-        let mut pending_rl = false;
+        // Any combo tail can sustain the synthetic attack, not just R1.
         if !self.combat_art.swapout_countdown.is_done() {
-            // fix buggy behavior of sakura dance, ashina cross and one mind
-            // One Mind has two windows for animation bugs to happen
-            // one after pressing ATTACK (sheathing) and one after releasing ATTACK (drawing)
-            // the current (ugly) solution is to apply the cooldown after pressing ATTACK,
-            // but only start counting it down after ATTACK is released
-            self.combat_art.swapout_countdown.count_on(!attacking);
+            self.combat_art.swapout_countdown.count_on(!self.combat_art.art_attack_latched);
         }
 
         let desired_art = if let Some((uid, combo)) = completed_art {
@@ -384,7 +382,8 @@ impl Mod {
             if let Some(hold) = combo.last() {
                 self.combat_art.combo.clear();
                 let is_rl = combo.is_rl();
-                if self.combat_art.fire_busy() && !is_rl {
+                let interrupt = self.combat_art.art_attack_latched && passage_to_reversal(self.combat_art.cur_art, uid);
+                if self.combat_art.fire_busy() && self.combat_art.pending_equip.is_none() && !is_rl && !interrupt {
                     // Sustained fire still running: queue and flush after release + delay.
                     log::debug!(
                         "ART_QUEUE uid={} hold={:?} busy cur={:?}",
@@ -392,18 +391,18 @@ impl Mod {
                         hold,
                         self.combat_art.cur_art
                     );
-                    self.combat_art.queued_art = Some((uid, hold));
+                    self.combat_art.queued_art = Some((uid, hold, combo_action_mask(combo)));
                     // Delay starts when current fire ends, not when queued.
                     self.combat_art.queue_flush_left = 0;
                     self.combat_art.queue_flush_skip_tick = false;
                     None
                 } else {
-                    if is_rl && self.combat_art.fire_busy() {
-                        log::debug!("ART_RL_PREEMPT busy cur={:?} -> uid={}", self.combat_art.cur_art, uid);
+                    if self.combat_art.fire_busy() {
+                        log::debug!("ART_PREEMPT busy cur={:?} -> uid={}", self.combat_art.cur_art, uid);
                         self.combat_art.clear_fire();
                         self.combat_art.clear_queued();
                     }
-                    log::debug!(
+                    log::info!(
                         "ART_HIT uid={} hold={:?} cur_before={:?} already={} swapout_done={}",
                         uid,
                         hold,
@@ -412,7 +411,6 @@ impl Mod {
                         self.combat_art.swapout_countdown.is_done(),
                     );
                     performed_block_free_art_just_now = true;
-                    pending_rl = true;
                     self.combat_art.combo_suppress_mask = combo_action_mask(combo);
                     let held = self.combat_art.combo.token_held(hold);
                     self.combat_art.arm_combo_fire(hold, held);
@@ -423,10 +421,10 @@ impl Mod {
                 None
             }
         } else if !self.combat_art.fire_busy() {
-            if let Some((uid, hold)) = self.combat_art.try_flush_queued() {
+            if let Some((uid, hold, mask)) = self.combat_art.try_flush_queued() {
+                self.combat_art.combo_suppress_mask = mask;
                 log::debug!("ART_FLUSH_QUEUE uid={} hold={:?}", uid, hold);
                 performed_block_free_art_just_now = true;
-                pending_rl = true;
                 let held = self.combat_art.combo.token_held(hold);
                 self.combat_art.arm_combo_fire(hold, held);
                 Some(uid)
@@ -437,62 +435,54 @@ impl Mod {
             None
         };
 
-        // The old "bare `r` → default ∅ art" fallback is gone: the cfg no longer
-        // carries keybinds and the JSON editor only allows 2–3 key schemes, so
-        // an empty-combo entry could never be bound. A lone `r` now only guards.
-
-        // if combat art switching happens too quick after performing certain combat arts
-        // animation of other unrelated combat arts can be triggered
-        if performed_art_just_now || performed_block_free_art_just_now && self.combat_art.swapout_countdown.is_done() {
-            self.combat_art.swapout_countdown = Countdown::new(self.combat_art.cur_art.swapout_cooldown())
+        if let Some(uid) = desired_art {
+            // A locked slot must never cause fallback to a different art.
+            let mut from = self.combat_art.cur_art;
+            if uid == NIGHTJAR_REVERSAL && FLOATING_PASSAGE.get_item_id()
+                .is_some_and(|item| Some(item) == get_equipped_combat_art_item_id())
+            {
+                from = Some(FLOATING_PASSAGE);
+            }
+            self.combat_art.pending_equip = resolve_available_art_with(uid, &mut |id| id.get_item_id().is_some())
+                .and_then(|id| Some(PendingEquip::from_slot(from, id, id.get_item_id()?)));
+            if self.combat_art.pending_equip.is_none() {
+                log::info!("ART_MISSING uid={uid}");
+                input_handler.action &= !self.combat_art.combo_suppress_mask;
+                self.combat_art.clear_fire();
+            }
         }
-
-        /***** equip the desired combat art (or its fallback version) *****/
-        let mut art_swapped_this_hit = false;
-        if let Some(desired_art) = desired_art {
-            let mut desired_art = desired_art;
-            loop {
-                if combat_art_slot_matches(desired_art) {
-                    self.combat_art.cur_art = Some(desired_art);
-                    break;
-                }
-                if set_combat_art(desired_art) {
-                    art_swapped_this_hit = true;
-                    self.combat_art.cur_art = Some(desired_art);
-                    self.combat_art.attack_delay = ATTACK_SUPRESSION_DURATION;
-                    break;
-                }
-                desired_art = match desired_art {
-                    ICHIMONJI_DOUBLE => ICHIMONJI,
-                    PRAYING_STRIKES_EXORCISM => PRAYING_STRIKES,
-                    HIGH_MONK => SENPO_LEAPING_KICKS,
-                    SHADOWFALL => SHADOWRUSH,
-                    EMPOWERED_MORTAL_DRAW => MORTAL_DRAW,
-                    _ => {
-                        break;
+        let mut neutral_passage = false;
+        if let Some(request) = &mut self.combat_art.pending_equip {
+            let released = self.combat_art.art_tap_frames != 0;
+            match request.tick(self.combat_art.swapout_countdown.is_done(), released) {
+                EquipResult::Wait => {
+                    neutral_passage = request.releasing_passage();
+                    if !neutral_passage {
+                        action::strip_input(input_handler, ATTACK);
                     }
                 }
+                EquipResult::Cancel => {
+                    log::info!("ART_CANCEL uid={} expired, inventory changed or slot unconfirmed", request.uid);
+                    input_handler.action &= !self.combat_art.combo_suppress_mask;
+                    self.combat_art.clear_fire();
+                }
+                EquipResult::Ready { swapped } => {
+                    if self.combat_art.cur_art != Some(request.uid) {
+                        self.combat_art.swapout_countdown = Countdown::zero();
+                    }
+                    self.combat_art.cur_art = Some(request.uid);
+                    self.combat_art.confirmed_item = Some(request.item);
+                    self.combat_art.pending_rl_attack = true;
+                    self.combat_art.attack_delay = if swapped {
+                        SLOT_SWAP_SETTLE_DURATION
+                    } else {
+                        ATTACK_SUPRESSION_DURATION
+                    };
+                    log::info!("ART_SETTLE uid={} swapped={swapped} delay={}", request.uid, self.combat_art.attack_delay);
+                    self.combat_art.pending_equip = None;
+                }
             }
         }
-        // Auto rl: after settle (attack_delay), fire with short BLOCK + hold-tied ATTACK.
-        if pending_rl {
-            self.combat_art.pending_rl_attack = true;
-            let settle = if art_swapped_this_hit {
-                SLOT_SWAP_SETTLE_DURATION
-            } else {
-                ATTACK_SUPRESSION_DURATION
-            };
-            if self.combat_art.attack_delay < settle {
-                self.combat_art.attack_delay = settle;
-                log::debug!(
-                    "ART_SETTLE swapped={} delay={} hold={:?}",
-                    art_swapped_this_hit,
-                    self.combat_art.attack_delay,
-                    self.combat_art.hold_for_attack
-                );
-            }
-        }
-
         /***** action injection *****/
         // Legacy block injection for paths that still set injected_blocks.
         // Combo-fired arts use hold_for_attack + art_block_inject_left instead.
@@ -534,10 +524,13 @@ impl Mod {
         // Real keyboard B+A must never reach the skill slot; only mod-injected B+A (below) may
         // activate arts. While waiting for the next key of block-first combos, also strip
         // stray ATTACK so held-l + new block cannot vanilla-fire before the combo completes.
-        if has_bindings && self.combat_art.combo.awaiting_block_combo() && blocking {
+        // Preserve the previous input words so the engine sees the release edge.
+        if neutral_passage {
+            input_handler.action &= !VANILLA_ART_INPUT;
+        } else if has_bindings && self.combat_art.combo.awaiting_block_combo() && blocking {
             action::strip_input(input_handler, ATTACK);
         }
-        if has_bindings && blocking && attacking {
+        if !neutral_passage && has_bindings && blocking && attacking {
             action::strip_input(input_handler, VANILLA_ART_INPUT);
         }
         if self.combat_art.suppress_late_rl_skill && !blocking {
@@ -573,7 +566,7 @@ impl Mod {
         // 1) first N frames: pause synthetic input (all combo keys suppressed)
         // 2) then: inject BLOCK+ATTACK while the last combo token is held
         //    (charge / multi-hit). For `ee`, the last token is Interact.
-        if self.combat_art.attack_delay == 0 {
+        if self.combat_art.attack_delay == 0 && self.combat_art.pending_equip.is_none() {
             if let Some(token) = self.combat_art.hold_for_attack {
                 let held = self.combat_art.combo.token_held(token);
                 let tapping = self.combat_art.art_tap_frames > 0;
@@ -582,11 +575,10 @@ impl Mod {
                         // Hold both keys for a short pause so the game does not
                         // see an early attack edge, then inject B+A directly.
                         self.combat_art.art_input_pause_left -= 1;
-                    } else {
+                    } else if self.combat_art.allow_injection(get_equipped_combat_art_item_id()) {
                         action::or_input(input_handler, VANILLA_ART_INPUT);
-                        self.combat_art.art_attack_latched = true;
                     }
-                    if tapping && !held {
+                    if tapping && !held && self.combat_art.art_tap_frames > 0 {
                         self.combat_art.art_tap_frames -= 1;
                         if self.combat_art.art_tap_frames == 0 {
                             self.combat_art.end_fire_for_queue(self.config.art_queue_delay());
@@ -906,6 +898,7 @@ fn parse_cfg_bool(raw: &str) -> bool {
 #[cfg(test)]
 mod availability_tests {
     use super::*;
+    use crate::features::combat_art::{ICHIMONJI, ICHIMONJI_DOUBLE, PRAYING_STRIKES_EXORCISM};
     use crate::action::DODGE;
     use crate::input::pack_tokens;
 

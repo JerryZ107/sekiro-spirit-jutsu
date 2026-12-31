@@ -68,6 +68,10 @@ $original=[IO.File]::ReadAllText("$dir/modengine.ini")
 '# ui language: zh','personal: 42' | Set-Content "$dir/battle_instinct.cfg"
 'preserve' | Set-Content "$dir/battle_instinct_keybinds.json"
 Run install en
+foreach ($rel in 'menu/hi/01_common.sblytbnd.dcx','menu/hi/01_common.tpf.dcx') {
+    Check ((Test-Path "$mod/$rel") -and !(Test-Path "$dir/$rel")) "missing bundled atlas output $rel"
+}
+Check (!(Test-Path "$mod/bi_tab_atlas.enable")) 'atlas must work without a developer marker'
 Check ((Hash "$dir/dinput8_other_2.dll") -eq $proxy -and (Hash "$dir/dinput8_other.dll") -eq $occupied) 'proxy name collision'
 Check ((Hash "$dir/dinput8_modengine.dll") -eq $engineHash) 'missing engine'
 $patched=[IO.File]::ReadAllText("$dir/modengine.ini")

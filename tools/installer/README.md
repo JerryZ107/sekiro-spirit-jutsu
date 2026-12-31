@@ -28,9 +28,9 @@ pwsh -NoProfile -File tools/installer/test-upgrade.ps1 -Previous target/SpiritJu
 
 ## 持有物品分类图标偏移
 
-仅在出现图标向上错位、选中框位置正常时使用。退出游戏，在生效的 Mod 目录（默认 `mods`）创建空文件 `bi_tab_atlas.enable`，再启动游戏。移除此文件后下次启动会按原始输入重新合并。若提示重启，请重新启动游戏。
+安装或更新后默认修正高清菜单图标。旧测试版的 `bi_tab_atlas.enable` 不再需要。若需关闭修复，退出游戏，在对应 Mod 目录创建空文件 `disable_bi_tab_atlas.enable` 后重新运行安装器。移除禁用文件后下次启动会重新合并。
 
-此选项依赖游戏目录中已解包的 `menu/hi/01_common.sblytbnd.dcx` 和 `menu/hi/01_common.tpf.dcx`，也可使用其他 Mod 提供的兼容文件。安装包不附带这两份资源。仅支持已验证的高清布局，目标区域存在冲突时停止合并。编辑器无需关闭。
+安装器逐文件优先读取目标目录的 `menu/hi/01_common.sblytbnd.dcx` 和 `menu/hi/01_common.tpf.dcx`，缺少时依次使用游戏目录和安装包中经校验的基础资源。仅支持已验证的高清布局，目标区域存在冲突时停止合并。编辑器无需关闭。
 
 该修复绕开采样偏移，尚未定位渲染异常的根因。仅复制消耗品、贵重物品和素材图标的 BC7 数据块并更新布局引用，保留原始像素、义手忍具图标与选中框。
 

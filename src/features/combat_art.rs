@@ -23,6 +23,12 @@ pub const SLOT_SWAP_SETTLE_DURATION: u8 = 6;
 
 // UIDs for vanilla combat arts with special swap-out timing/fallbacks.
 pub const ASHINA_CROSS: UID = 5500;
+pub const FLOATING_PASSAGE: UID = 5600;
+pub const NIGHTJAR_REVERSAL: UID = 7000;
+
+pub fn passage_to_reversal(from: Option<UID>, to: UID) -> bool {
+    from == Some(FLOATING_PASSAGE) && to == NIGHTJAR_REVERSAL
+}
 pub const ONE_MIND: UID = 6100;
 pub const SAKURA_DANCE: UID = 7700;
 pub const ICHIMONJI: UID = 5300;
@@ -64,7 +70,7 @@ impl CombatArt for UID {
             ASHINA_CROSS => 75,
             ONE_MIND => 240,
             SAKURA_DANCE => 60,
-            _ => 40,
+            _ => 0,
         };
         Frames::standard(frames)
     }
@@ -122,6 +128,221 @@ impl Countdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn same_slot_never_writes_even_during_protection() {
+        let item = ItemID::new(15).unwrap();
+        let mut req = PendingEquip::new(ICHIMONJI, item);
+        assert_eq!(
+            req.poll(false, false, || Some(item), || panic!(), |_| panic!()),
+            EquipResult::Ready { swapped: false }
+        );
+        assert_eq!(ICHIMONJI.swapout_cooldown().as_standard(), 0);
+        for uid in [SAKURA_DANCE, ONE_MIND, ASHINA_CROSS] {
+            assert!(uid.swapout_cooldown().as_standard() > 0);
+        }
+    }
+
+    #[test]
+    fn normal_equip_wins_even_inside_special_window() {
+        let item = ItemID::new(15).unwrap();
+        let mut req = PendingEquip::new(ICHIMONJI, item);
+        let slot = Cell::new(None);
+        let result = req.poll(
+            false,
+            true,
+            || slot.get(),
+            || panic!(),
+            |force| {
+                assert!(!force);
+                slot.set(Some(item));
+            },
+        );
+        assert_eq!(result, EquipResult::Ready { swapped: true });
+    }
+
+    #[test]
+    fn passage_releases_before_any_write_then_requires_stable_flags_to_force() {
+        let item = ItemID::new(15).unwrap();
+        let mut req = PendingEquip::from_slot(Some(FLOATING_PASSAGE), NIGHTJAR_REVERSAL, item);
+        for _ in 0..3 {
+            assert_eq!(
+                req.poll(true, true, || None, || panic!(), |_| panic!()),
+                EquipResult::Wait
+            );
+        }
+        let slot = Cell::new(None);
+        let ok = Some((1, 1));
+        for (tick, flags) in [ok, ok, Some((0, 0)), ok, ok, ok].into_iter().enumerate() {
+            let result = req.poll(
+                true,
+                true,
+                || slot.get(),
+                || flags,
+                |force| {
+                    if force {
+                        assert_eq!(tick, 5);
+                        slot.set(Some(item));
+                    }
+                },
+            );
+            assert_eq!(
+                result,
+                if tick == 5 {
+                    EquipResult::Ready { swapped: true }
+                } else {
+                    EquipResult::Wait
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn passage_timeout_never_forces_busy_or_unreadable_slot() {
+        let item = ItemID::new(15).unwrap();
+        for flags in [None, Some((0, 0))] {
+            let mut req = PendingEquip::from_slot(Some(FLOATING_PASSAGE), NIGHTJAR_REVERSAL, item);
+            for tick in 1..=33 {
+                let result = req.poll(true, false, || None, || flags, |force| assert!(!force));
+                assert_eq!(
+                    result,
+                    if tick == 33 {
+                        EquipResult::Cancel
+                    } else {
+                        EquipResult::Wait
+                    }
+                );
+            }
+        }
+        assert!(!passage_to_reversal(Some(NIGHTJAR_REVERSAL), FLOATING_PASSAGE));
+        assert!(!passage_to_reversal(Some(FLOATING_PASSAGE), ICHIMONJI));
+    }
+
+    #[test]
+    fn combo_prefix_busy_does_not_block_switch() {
+        for (cooldown_done, flags, attempts) in [
+            (true, Some((0, 0)), 1),
+            (true, None, 1),
+            (false, Some((1, 0)), 3),
+            (false, Some((0, 1)), 3),
+            (false, Some((0, 0)), 6),
+            (false, None, 6),
+        ] {
+            let item = ItemID::new(15).unwrap();
+            let mut req = PendingEquip::new(ICHIMONJI, item);
+            let slot = Cell::new(None);
+            for n in 1..=attempts {
+                let result = req.poll(
+                    cooldown_done,
+                    true,
+                    || slot.get(),
+                    || flags,
+                    |force| {
+                        if force {
+                            assert_eq!(n, attempts);
+                            slot.set(Some(item));
+                        }
+                    },
+                );
+                assert_eq!(
+                    result,
+                    if n == attempts {
+                        EquipResult::Ready { swapped: true }
+                    } else {
+                        EquipResult::Wait
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_force_waits_for_readback_without_repeated_writes() {
+        let item = ItemID::new(15).unwrap();
+        let mut req = PendingEquip::new(ICHIMONJI, item);
+        let mut writes = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(
+                req.poll(true, false, || None, || None, |force| writes.push(force)),
+                EquipResult::Wait
+            );
+        }
+        assert_eq!(writes, [false, true]);
+        assert_eq!(
+            req.poll(true, false, || Some(item), || panic!(), |_| panic!()),
+            EquipResult::Ready { swapped: true }
+        );
+    }
+
+    #[test]
+    fn busy_resets_safe_streak_but_cannot_extend_deadline() {
+        let mut req = PendingEquip::new(ICHIMONJI, ItemID::new(15).unwrap());
+        let mut writes = Vec::new();
+        let ok = Some((1, 0));
+        for flags in [ok, ok, None, ok, ok, None] {
+            assert_eq!(
+                req.poll(false, true, || None, || flags, |force| writes.push(force)),
+                EquipResult::Wait
+            );
+        }
+        assert_eq!(writes, [false, false, false, false, false, false, true]);
+        for _ in 0..5 {
+            assert_eq!(
+                req.poll(false, false, || None, || panic!(), |_| panic!()),
+                EquipResult::Wait
+            );
+        }
+        assert_eq!(
+            req.poll(false, false, || None, || panic!(), |_| panic!()),
+            EquipResult::Cancel
+        );
+    }
+
+    #[test]
+    fn stale_tap_expires_and_cancel_clears_equip_and_attack() {
+        let mut state = CombatArtState::new(Frames::standard(18), Frames::standard(18), Frames::standard(60));
+        let mut req = PendingEquip::new(ICHIMONJI, ItemID::new(15).unwrap());
+        req.tap_left = 1;
+        assert_eq!(
+            req.poll(false, true, || None, || None, |force| assert!(!force)),
+            EquipResult::Wait
+        );
+        assert_eq!(
+            req.poll(true, true, || panic!(), || panic!(), |_| panic!()),
+            EquipResult::Cancel
+        );
+        state.pending_equip = Some(req);
+        state.arm_combo_fire(ArtToken::Attack, false);
+        state.attack_delay = 5;
+        state.clear_fire();
+        assert!(!state.fire_busy());
+        assert!(state.confirmed_item.is_none());
+    }
+
+    #[test]
+    fn injection_checks_slot_and_arms_cooldown_only_on_first_attack() {
+        let mut state = CombatArtState::new(Frames::standard(18), Frames::standard(18), Frames::standard(60));
+        let item = ItemID::new(15).unwrap();
+        state.arm_combo_fire(ArtToken::Attack, true);
+        state.pending_equip = Some(PendingEquip::new(SAKURA_DANCE, item));
+        assert!(!state.allow_injection(Some(item)));
+        state.pending_equip = None;
+        state.cur_art = Some(SAKURA_DANCE);
+        state.confirmed_item = Some(item);
+        state.attack_delay = 1;
+        assert!(!state.allow_injection(Some(item)));
+        assert!(state.swapout_countdown.is_done());
+        state.attack_delay = 0;
+        assert!(state.allow_injection(Some(item)));
+        assert!(!state.swapout_countdown.is_done());
+        state.swapout_countdown.count_on(true);
+        let left = state.swapout_countdown.value;
+        assert!(state.allow_injection(Some(item)));
+        assert_eq!(state.swapout_countdown.value, left);
+        assert!(!state.allow_injection(ItemID::new(16)));
+        assert!(!state.fire_busy());
+    }
 
     #[test]
     fn countdown_starts_idle_and_runs_to_zero() {
@@ -153,12 +374,15 @@ mod tests {
     #[test]
     fn queued_fire_waits_for_release_then_flushes_after_delay() {
         let mut state = CombatArtState::new(Frames::standard(18), Frames::standard(18), Frames::standard(60));
-        state.queued_art = Some((SAKURA_DANCE, ArtToken::Attack));
+        state.queued_art = Some((SAKURA_DANCE, ArtToken::Attack, BLOCK | ATTACK));
         state.queue_flush_left = 2;
         state.queue_flush_skip_tick = true;
         assert!(state.try_flush_queued().is_none()); // skip tick
         assert!(state.try_flush_queued().is_none()); // decrement 2 -> 1
-        assert_eq!(state.try_flush_queued(), Some((SAKURA_DANCE, ArtToken::Attack)));
+        assert_eq!(
+            state.try_flush_queued(),
+            Some((SAKURA_DANCE, ArtToken::Attack, BLOCK | ATTACK))
+        );
     }
 
     #[test]
@@ -174,6 +398,8 @@ mod tests {
 
 /// All combat-art-specific state that used to be scattered across `Mod`.
 pub struct CombatArtState {
+    pub pending_equip: Option<PendingEquip>,
+    pub confirmed_item: Option<ItemID>,
     pub combo: ComboWindow,
     pub cur_art: Option<UID>,
     pub swapout_countdown: Countdown,
@@ -192,7 +418,7 @@ pub struct CombatArtState {
     /// Native action bits of the combo that fired; stripped until injection ends.
     pub combo_suppress_mask: u64,
     /// Latest combo art waiting until sustained fire ends (size 1, newest wins).
-    pub queued_art: Option<(UID, ArtToken)>,
+    pub queued_art: Option<(UID, ArtToken, u64)>,
     /// Frames left after last-key release before flushing `queued_art` (from cfg).
     pub queue_flush_left: u16,
     /// Skip one flush tick so delay starts counting from the frame after release.
@@ -206,6 +432,8 @@ impl CombatArtState {
         Self {
             combo: ComboWindow::new(pair_window, stage_window, tail_window),
             cur_art: None,
+            pending_equip: None,
+            confirmed_item: None,
             swapout_countdown: Countdown::zero(),
             attack_delay: 0,
             injected_blocks: 0,
@@ -226,7 +454,8 @@ impl CombatArtState {
 impl CombatArtState {
     /// True while a combo-fired art is still settling or hold-injecting.
     pub fn fire_busy(&self) -> bool {
-        self.hold_for_attack.is_some()
+        self.pending_equip.is_some()
+            || self.hold_for_attack.is_some()
             || self.pending_rl_attack
             || self.attack_delay > 0
             || self.art_input_pause_left > 0
@@ -234,6 +463,9 @@ impl CombatArtState {
     }
 
     pub fn clear_fire(&mut self) {
+        self.pending_equip = None;
+        self.confirmed_item = None;
+        self.attack_delay = 0;
         self.hold_for_attack = None;
         self.art_input_pause_left = 0;
         self.art_attack_latched = false;
@@ -251,7 +483,7 @@ impl CombatArtState {
             log::debug!(
                 "ART_QUEUE_WAIT delay={} uid={:?}",
                 self.queue_flush_left,
-                self.queued_art.as_ref().map(|(uid, _)| *uid),
+                self.queued_art.as_ref().map(|(uid, _, _)| *uid),
             );
         }
     }
@@ -262,7 +494,7 @@ impl CombatArtState {
         self.queue_flush_skip_tick = false;
     }
 
-    pub fn try_flush_queued(&mut self) -> Option<(UID, ArtToken)> {
+    pub fn try_flush_queued(&mut self) -> Option<(UID, ArtToken, u64)> {
         if self.queued_art.is_none() {
             return None;
         }
@@ -281,6 +513,23 @@ impl CombatArtState {
             return None;
         }
         self.queued_art.take()
+    }
+
+    pub fn allow_injection(&mut self, slot: Option<ItemID>) -> bool {
+        if self.pending_equip.is_some() || self.attack_delay != 0 || self.art_input_pause_left != 0 {
+            return false;
+        }
+        if self.confirmed_item.is_none() || slot != self.confirmed_item {
+            log::info!("ART_CANCEL uid={:?} slot changed before injection", self.cur_art);
+            self.clear_fire();
+            return false;
+        }
+        if !self.art_attack_latched {
+            self.swapout_countdown = Countdown::new(self.cur_art.swapout_cooldown());
+            log::info!("ART_INPUT uid={:?} first injected frame", self.cur_art);
+            self.art_attack_latched = true;
+        }
+        true
     }
 
     pub fn arm_combo_fire(&mut self, hold: ArtToken, held: bool) {
@@ -302,15 +551,144 @@ pub fn get_equipped_combat_art_item_id() -> Option<ItemID> {
     if item_id != 256 { ItemID::new(item_id) } else { None }
 }
 
-pub fn combat_art_slot_matches(art: UID) -> bool {
-    match (art.get_item_id(), get_equipped_combat_art_item_id()) {
-        (Some(want), Some(have)) => want == have,
-        _ => false,
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub enum EquipResult {
+    Wait,
+    Ready { swapped: bool },
+    Cancel,
 }
 
-pub fn set_combat_art(art: impl ID) -> bool {
-    game::set_slot(art, COMBAT_ART_SLOT as usize)
+pub struct PendingEquip {
+    passage_release: Option<u8>,
+    pub uid: UID,
+    pub item: ItemID,
+    safe_ticks: u8,
+    tap_left: u16,
+    attempts: u8,
+    readback_left: Option<u8>,
+}
+
+impl PendingEquip {
+    pub fn new(uid: UID, item: ItemID) -> Self {
+        Self {
+            passage_release: None,
+            uid,
+            item,
+            safe_ticks: 0,
+            tap_left: Frames::standard(60).as_actual(),
+            attempts: 0,
+            readback_left: None,
+        }
+    }
+
+    pub fn from_slot(from: Option<UID>, uid: UID, item: ItemID) -> Self {
+        let mut request = Self::new(uid, item);
+        if passage_to_reversal(from, uid) {
+            request.passage_release = Some(3);
+            log::info!("ART_NEUTRAL from=5600 to=7000 ticks=3");
+        }
+        request
+    }
+
+    pub fn releasing_passage(&self) -> bool {
+        self.passage_release.is_some()
+    }
+
+    pub fn tick(&mut self, cooldown_done: bool, released: bool) -> EquipResult {
+        let item = self.item;
+        if self.uid.get_item_id() != Some(item) {
+            return EquipResult::Cancel;
+        }
+        self.poll(
+            cooldown_done,
+            released,
+            get_equipped_combat_art_item_id,
+            game::art_switch_flags,
+            |force| game::equip_art(item, force),
+        )
+    }
+
+    fn poll(
+        &mut self,
+        cooldown_done: bool,
+        released: bool,
+        slot: impl Fn() -> Option<ItemID>,
+        flags: impl Fn() -> Option<(u32, u32)>,
+        mut equip: impl FnMut(bool),
+    ) -> EquipResult {
+        if released {
+            if self.tap_left == 0 {
+                return EquipResult::Cancel;
+            }
+            self.tap_left -= 1;
+        }
+        if slot() == Some(self.item) {
+            return EquipResult::Ready {
+                swapped: self.attempts != 0,
+            };
+        }
+        // Give the original input handler complete neutral samples with the
+        // old slot still equipped. Returning here precedes even a normal equip.
+        if let Some(left) = &mut self.passage_release {
+            if *left > 0 {
+                *left -= 1;
+                return EquipResult::Wait;
+            }
+        }
+        if let Some(left) = &mut self.readback_left {
+            *left -= 1;
+            return if *left == 0 {
+                EquipResult::Cancel
+            } else {
+                EquipResult::Wait
+            };
+        }
+
+        // A native equip is legal even if the previous art's timer is still running.
+        self.attempts += 1;
+        equip(false);
+        if slot() == Some(self.item) {
+            return EquipResult::Ready { swapped: true };
+        }
+
+        // The first combo token can itself start a jump, guard or attack.
+        // Busy flags cannot distinguish that input from a previous combat art.
+        // Only a recent sensitive art warrants extra waiting, and only briefly.
+        let observed = flags();
+        if self.releasing_passage() || !cooldown_done {
+            self.safe_ticks = if matches!(observed, Some((1, _) | (_, 1))) {
+                self.safe_ticks + 1
+            } else {
+                0
+            };
+            if self.releasing_passage() && self.safe_ticks < 3 {
+                if self.attempts == 1 {
+                    log::info!("ART_PASSAGE_WAIT flags={observed:?}");
+                }
+                if self.attempts >= 30 {
+                    log::info!("ART_PASSAGE_TIMEOUT flags={observed:?}");
+                    return EquipResult::Cancel;
+                }
+                return EquipResult::Wait;
+            }
+            if self.safe_ticks < 3 && self.attempts < 6 {
+                return EquipResult::Wait;
+            }
+        }
+        equip(true);
+        let matched = slot() == Some(self.item);
+        log::info!(
+            "ART_FORCE uid={} attempts={} flags={observed:?} matched={matched}",
+            self.uid,
+            self.attempts
+        );
+        if matched {
+            return EquipResult::Ready { swapped: true };
+        }
+        // Allow a delayed slot update but never spam force while the key is held.
+        self.readback_left = Some(6);
+        EquipResult::Wait
+    }
 }
 
 /// Native action bits owned by a two- or three-token combo. `Sprint` also

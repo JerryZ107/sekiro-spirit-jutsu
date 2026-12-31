@@ -219,6 +219,53 @@ pub fn set_slot(item: impl ID, slot_index: usize) -> bool {
     true
 }
 
+/// Art callers verify the equipped item after each attempt. Keep the existing
+/// prosthetic path independent of the art lock policy.
+pub fn equip_art(item: ItemID, force: bool) {
+    set_slot_raw(COMBAT_ART_SLOT as usize, &EquipData::new(item.get()), force);
+}
+
+/// Observed Weapon Wheel 1.2.0 predicates, not named engine states.
+/// Never cache these pointers across player reconstruction.
+pub fn art_switch_flags() -> Option<(u32, u32)> {
+    read_art_flags(WORLD_DATA)
+}
+
+fn read_art_flags(mut address: usize) -> Option<(u32, u32)> {
+    for offset in [0x88, PLAYER_MODULE_REGISTRY_OFFSET, 0x80, 0] {
+        let mut bytes = [0; size_of::<usize>()];
+        if !crate::memory::read_bytes(address, &mut bytes) {
+            return None;
+        }
+        address = NonZero::new(usize::from_le_bytes(bytes))?.get().checked_add(offset)?;
+    }
+    let mut bytes = [0; 0x1b4 + 4 - 0xe4];
+    crate::memory::read_bytes(address.checked_add(0xe4)?, &mut bytes).then(|| {
+        let a = u32::from_le_bytes(bytes[0x1b4 - 0xe4..].try_into().unwrap());
+        let b = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        (a, b)
+    })
+}
+
+#[test]
+fn art_flags_follow_live_registry_and_reject_missing_module() {
+    let mut module = [0u32; 0x1b8 / 4];
+    module[0x1b4 / 4] = 7;
+    module[0xe4 / 4] = 1;
+    let mut registry = [0usize; 17];
+    let mut player = [0usize; 0x2000 / 8];
+    let mut world = [0usize; 18];
+    player[0x1ff8 / 8] = registry.as_ptr() as usize;
+    world[0x88 / 8] = player.as_ptr() as usize;
+    let root = world.as_ptr() as usize;
+    let address = &root as *const usize as usize;
+    assert_eq!(read_art_flags(address), None);
+    registry[0x80 / 8] = module.as_ptr() as usize;
+    std::hint::black_box((&registry, &module, &world, &player));
+    assert_eq!(read_art_flags(address), Some((7, 1)));
+    assert_eq!(read_art_flags(0), None);
+}
+
 /// Resolve a chain of pointer dereferences followed by byte offsets.
 /// Mirrors dec32/sekiro-battle-instinct's `game::resolve_pointer_chain`.
 ///

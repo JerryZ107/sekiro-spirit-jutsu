@@ -11,6 +11,12 @@ param(
     [string]$Defs = "$PSScriptRoot/../../Smithbox/src/Smithbox.Data/Assets/PARAM/SDT/Defs"
 )
 $ErrorActionPreference = 'Stop'
+# Keep the logical input name even when the reader throws from a staging copy.
+$resourceName = $null
+trap {
+    if ($resourceName) { throw "$($resourceName): $($_.Exception.Message)" }
+    throw
+}
 $Mods = [IO.Path]::GetFullPath($Mods)
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 if (Test-Path -LiteralPath $OutputDir) { throw 'Choose a new staging folder' }
@@ -57,6 +63,7 @@ $skills = @(680,690,606,607,608)
 $icons = @(411000,411000,650000,660200,660800)
 $sort = @(6170,6180,8240,8250,8260)
 $path = 'param/gameparam/gameparam.parambnd.dcx'
+$resourceName = $path
 $b = [SoulsFormats.BND4]::Read((Read-Resource $path))
 $previousDescriptions = @{
     660900 = @('受到重创时，消耗普通纸人抵消部分伤害。纸人不足时，减伤效果随之降低。', "受到重创时`n可消耗一定数量的纸人抵消部分伤害`n`n于鬼佛处祈祷`n体质特殊之人可视其聚拢周身残魄`n佛前施财，残魄便会附身`n`n天色渐晚`n鬼佛也会愈发贪婪", "受到重创时`n消耗一定数量的纸人`n抵消部分伤害的常时效果`n`n于鬼佛处祈祷`n体质特殊之人可视其聚拢周身残魄`n佛前施财，残魄便会附身`n`n天色渐晚`n鬼佛也会愈发贪婪")
@@ -121,6 +128,7 @@ function Get-SkillText($lang,$table,$i) {
 $messages = @{}
 foreach ($lang in $passiveText.Keys) {
     $resource = "msg/$lang/item.msgbnd.dcx"
+    $resourceName = $resource
     if (!(Test-Path -LiteralPath "$Mods/$resource") -and !(Test-Path -LiteralPath "$Game/$resource")) { continue }
     $bundle = [SoulsFormats.BND4]::Read((Read-Resource $resource))
     foreach ($table in 11,21,25) {
@@ -131,6 +139,7 @@ foreach ($lang in $passiveText.Keys) {
         }
     }
 }
+$resourceName = $path
 function Read-Table($name) {
     $member = $b.Files | Where-Object Name -like "*\$name.param"
     $table = [SoulsFormats.PARAM]::Read($member.Bytes)
@@ -265,6 +274,7 @@ function Add-Instruction($Target, [int]$Bank, [int]$Index, [int[]]$Words) {
     $Target.Instructions.Add([SoulsFormats.EMEVD+Instruction]::new($Bank, $Index, $data))
 }
 $path = 'event/common.emevd.dcx'
+$resourceName = $path
 $c = [SoulsFormats.EMEVD]::Read((Read-Resource $path))
 $boot = $c.Events[0]
 if ($boot.ID -ne 0 -or $boot.Instructions[-1].Bank -ne 2000) { throw 'Unsupported constructor' }
@@ -311,6 +321,7 @@ foreach ($i in 2..4) {
 # Resurrection awards these vanilla unlock lots in its alternate boss maps.
 # Use the story memory OR its consumed remnant, independently for each boss.
 $grants = @($steps,$mind,$passives)
+$resourceName = 'param/gameparam/gameparam.parambnd.dcx'
 $lots = [SoulsFormats.PARAM]::Read(($b.Files | Where-Object Name -like '*\ItemLotParam.param').Bytes)
 $lots.ApplyParamdef([SoulsFormats.PARAMDEF]::XmlDeserialize("$Defs/ItemLotParam.xml"))
 foreach ($i in 0..2) {
@@ -339,11 +350,13 @@ foreach ($i in 0..2) {
 }
 foreach ($file in Get-ChildItem -LiteralPath $EventDir -Filter '*.emevd.dcx' -ErrorAction SilentlyContinue) {
     if ($file.Name -eq 'common.emevd.dcx') { continue }
+    $resourceName = $file.FullName
     $events = [SoulsFormats.EMEVD]::Read($file.FullName).Events
     foreach ($grant in $grants) {
-        if ($events.ID -contains $grant.ID) { throw "Event conflict $($grant.ID) in $file" }
+        if ($events.ID -contains $grant.ID) { throw "事件 ID 已被占用 / Event conflict $($grant.ID)" }
     }
 }
+$resourceName = $path
 $changed = $false
 foreach ($grant in $grants) {
     $id = [int]$grant.ID
@@ -381,6 +394,7 @@ if ($changed) {
 }
 foreach ($lang in 'zhocn','engus','jpnjp','thath','zhotw') {
     $path = "msg/$lang/item.msgbnd.dcx"
+    $resourceName = $path
     if (!(Test-Path -LiteralPath "$Mods/$path") -and (!$Game -or !(Test-Path -LiteralPath "$Game/$path"))) { continue }
     $dirty = $false
     $b = [SoulsFormats.BND4]::Read((Read-Resource $path))
@@ -434,6 +448,7 @@ if ($Stage -and (Test-Path -LiteralPath "$Stage/paper.ps1") -and (Test-Path -Lit
     Get-ChildItem -LiteralPath $Stage -Filter 'paper.dcx.bak-*' -File | Remove-Item
 }
 foreach ($path in $files.Keys) {
+    $resourceName = $path
     if ($Stage) {
         if ($originals.ContainsKey($path)) {
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$Stage/$path")) | Out-Null
@@ -447,5 +462,6 @@ foreach ($path in $files.Keys) {
     Write-Output "Verified $path"
 }
 if ($Mapping) {
+    $resourceName = $Mapping
     @{display=$ids; skills=$skills} | ConvertTo-Json -Compress | Set-Content -LiteralPath $Mapping -Encoding utf8
 }

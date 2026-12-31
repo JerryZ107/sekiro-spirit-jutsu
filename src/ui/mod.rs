@@ -1,371 +1,31 @@
 mod editor;
-mod game_overlay;
 mod i18n;
 mod native;
-mod overlay_render;
-mod paint_worker;
-mod render;
-
-use std::{
-    path::PathBuf,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicI32, Ordering},
-    },
-};
-
-use anyhow::{Result, anyhow};
-use windows::Win32::{
-    Foundation::{HWND, RECT},
-    UI::{
-        Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_F, VK_F6, VK_F7, VK_RETURN},
-        WindowsAndMessaging::GetClientRect,
-    },
-};
-
+mod window;
+use self::editor::{Editor, ModalAction};
 use crate::{
     binding_validation::BindingValidationError,
     bindings::{self, BindingSnapshot, KeyToken},
-    game_menu, menu_probe,
+    game_menu,
 };
-
-use self::editor::{Editor, ModalAction, layout};
-
-static UI_STATE: OnceLock<Mutex<UiState>> = OnceLock::new();
-static UI_OPEN: AtomicBool = AtomicBool::new(false);
-static FRAME_W: AtomicI32 = AtomicI32::new(0);
-static FRAME_H: AtomicI32 = AtomicI32::new(0);
-static CURSOR_X: AtomicI32 = AtomicI32::new(0);
-static CURSOR_Y: AtomicI32 = AtomicI32::new(0);
-static CURSOR_VISIBLE: AtomicBool = AtomicBool::new(false);
-
-pub(crate) struct UiState {
-    pub(crate) editor: Option<Editor>,
-    pub(crate) frame_width: i32,
-    pub(crate) frame_height: i32,
-    pub(crate) cursor_x: f32,
-    pub(crate) cursor_y: f32,
+use anyhow::{Result, anyhow};
+use std::{path::PathBuf, sync::OnceLock};
+static CFG_PATH: OnceLock<PathBuf> = OnceLock::new();
+struct UiState {
+    editor: Option<Editor>,
     cfg_path: PathBuf,
-    game_hwnd: isize,
-    client_width: i32,
-    client_height: i32,
 }
-
-pub(crate) fn state() -> &'static Mutex<UiState> {
-    UI_STATE.get().expect("UI state must be initialized before hooks")
-}
-
-#[inline]
-pub(crate) fn overlay_open() -> bool {
-    UI_OPEN.load(Ordering::Acquire)
-}
-
-pub(crate) fn frame_size() -> (i32, i32) {
-    (FRAME_W.load(Ordering::Acquire), FRAME_H.load(Ordering::Acquire))
-}
-
-pub(crate) fn set_frame_size(width: i32, height: i32) {
-    let width = width.max(1);
-    let height = height.max(1);
-    let changed = FRAME_W.swap(width, Ordering::AcqRel) != width || FRAME_H.swap(height, Ordering::AcqRel) != height;
-    if changed && overlay_open() {
-        paint_worker::request_repaint();
-    }
-}
-
-pub(crate) fn cursor_position() -> Option<(f32, f32)> {
-    if !overlay_open() || !CURSOR_VISIBLE.load(Ordering::Acquire) {
-        return None;
-    }
-    Some((
-        CURSOR_X.load(Ordering::Acquire) as f32,
-        CURSOR_Y.load(Ordering::Acquire) as f32,
-    ))
-}
-
-fn lock_state() -> std::sync::MutexGuard<'static, UiState> {
-    match state().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => {
-            log::error!("ui: state mutex poisoned; recovering");
-            poisoned.into_inner()
-        }
-    }
-}
-
 pub fn start(cfg_path: PathBuf) -> Result<()> {
-    i18n::set_lang(i18n::load_lang_from_cfg(&cfg_path));
-    UI_STATE
-        .set(Mutex::new(UiState {
-            editor: None,
-            frame_width: 0,
-            frame_height: 0,
-            cursor_x: 0.0,
-            cursor_y: 0.0,
-            cfg_path,
-            game_hwnd: 0,
-            client_width: 0,
-            client_height: 0,
-        }))
-        .map_err(|_| anyhow!("UI state was already initialized"))?;
-
-    paint_worker::start()?;
-    game_overlay::install()?;
-    if crate::skill_page::active() {
-        if let Err(error) = native::install() {
-            log::error!("skill-page: native editor disabled: {error:#}");
-        }
-    }
-    log::warn!("ui: in-game overlay input/rendering ready");
-    Ok(())
-}
-
-fn current_row_is_bind_target() -> bool {
-    game_menu::current_selection().is_some_and(|selection| bindings::category_for_uid(selection.uid).is_some())
-}
-
-// Both shortcuts use the same binding IDs as the native menu.
-fn sidestep_uid(vk: u32) -> Option<u32> {
-    if vk == VK_F6.0 as u32 {
-        Some(crate::config::ASHINA_SIDESTEP)
-    } else if vk == VK_F7.0 as u32 {
-        Some(crate::config::ASHINA_RIGHT_SIDESTEP)
-    } else {
-        None
-    }
-}
-
-/// Called from the game's WndProc. Returns true if the message was consumed.
-pub(crate) fn on_key(hwnd: HWND, vk: u32) -> bool {
-    let sidestep = sidestep_uid(vk).filter(|uid| crate::inventory::sidestep_available(*uid));
-    if overlay_open() {
-        {
-            let mut state = lock_state();
-            if let Some(editor) = state.editor.as_mut() {
-                if let Some(target) = sidestep {
-                    if editor.uid != target {
-                        editor.switch_art(target);
-                        paint_worker::request_repaint();
-                    }
-                    return true;
-                }
-                if editor.profile_name_is_active() {
-                    let handled = if vk == VK_BACK.0 as u32 {
-                        editor.backspace_profile_name();
-                        true
-                    } else if vk == VK_RETURN.0 as u32 || vk == VK_ESCAPE.0 as u32 {
-                        editor.deactivate_profile_name();
-                        true
-                    } else {
-                        false
-                    };
-                    if handled {
-                        paint_worker::request_repaint();
-                        return true;
-                    }
-                }
-                if editor.active_window().is_some() {
-                    let handled = if vk == VK_BACK.0 as u32 {
-                        editor.backspace_window();
-                        true
-                    } else if vk == VK_RETURN.0 as u32 {
-                        editor.deactivate_windows();
-                        true
-                    } else if vk == VK_ESCAPE.0 as u32 {
-                        editor.deactivate_windows();
-                        true
-                    } else {
-                        false
-                    };
-                    if handled {
-                        paint_worker::request_repaint();
-                        return true;
-                    }
-                }
-                if editor.tool_lock_is_active() {
-                    let handled = if vk == VK_BACK.0 as u32 {
-                        editor.backspace_tool_lock();
-                        true
-                    } else if vk == VK_RETURN.0 as u32 {
-                        editor.deactivate_tool_lock();
-                        true
-                    } else if vk == VK_ESCAPE.0 as u32 {
-                        editor.deactivate_tool_lock();
-                        true
-                    } else {
-                        false
-                    };
-                    if handled {
-                        paint_worker::request_repaint();
-                        return true;
-                    }
-                }
-            }
-        }
-        if vk == VK_ESCAPE.0 as u32 || vk == VK_F.0 as u32 {
-            request_close();
-            if overlay_open() {
-                paint_worker::request_repaint();
-            }
-        }
-        return true;
-    }
-
-    let menu_open = menu_probe::menu_open_cached() || menu_probe::menu_open();
-    // Only hand F back to the native skill tab after it registered our page.
-    if menu_open && vk == VK_F.0 as u32 && native::enabled()
-        && (native::picker_open() || game_menu::native_detail().is_some())
-    {
-        return false;
-    }
-    if menu_open && (sidestep.is_some() || (vk == VK_F.0 as u32 && current_row_is_bind_target())) {
-        if let Err(error) = open_overlay(hwnd, sidestep) {
-            log::warn!("ui: cannot open key config: {error:#}");
-        }
-        return true;
-    }
-    false
-}
-
-/// Called from the game's WndProc for WM_CHAR while the editor is open.
-pub(crate) fn on_char(value: char) {
-    if !overlay_open() {
-        return;
-    }
-    let changed = {
-        let mut state = lock_state();
-        let Some(editor) = state.editor.as_mut() else {
-            return;
-        };
-        if editor.profile_name_is_active() {
-            editor.push_profile_name_char(value);
-            true
-        } else if editor.active_window().is_some() {
-            editor.push_window_char(value);
-            true
-        } else if editor.tool_lock_is_active() {
-            editor.push_tool_lock_char(value);
-            true
-        } else {
-            return;
-        }
-    };
-    if changed {
-        paint_worker::request_repaint();
-    }
-}
-
-pub(crate) fn on_mouse_move(hwnd: HWND, client_x: i32, client_y: i32) {
-    if !overlay_open() {
-        return;
-    }
-    let mut state = lock_state();
-    if state.editor.is_none() {
-        return;
-    }
-    let _ = hwnd;
-    let client_w = state.client_width.max(1);
-    let client_h = state.client_height.max(1);
-    let (frame_w, frame_h) = frame_size();
-    let frame_w = if frame_w > 1 { frame_w } else { state.frame_width.max(1) };
-    let frame_h = if frame_h > 1 {
-        frame_h
-    } else {
-        state.frame_height.max(1)
-    };
-    let x = (client_x as f32 * frame_w as f32 / client_w as f32).clamp(0.0, frame_w as f32 - 1.0);
-    let y = (client_y as f32 * frame_h as f32 / client_h as f32).clamp(0.0, frame_h as f32 - 1.0);
-    state.cursor_x = x;
-    state.cursor_y = y;
-    CURSOR_X.store(x.round() as i32, Ordering::Release);
-    CURSOR_Y.store(y.round() as i32, Ordering::Release);
-    CURSOR_VISIBLE.store(true, Ordering::Release);
-}
-
-pub(crate) fn on_mouse_click(_hwnd: HWND) {
-    let mut state = lock_state();
-    let Some(editor) = state.editor.as_ref() else {
-        return;
-    };
-    let (frame_w, frame_h) = frame_size();
-    let frame_w = if frame_w > 1 { frame_w } else { state.frame_width.max(1) };
-    let frame_h = if frame_h > 1 {
-        frame_h
-    } else {
-        state.frame_height.max(1)
-    };
-    let (panel_w, panel_h, panel_x, panel_y) = render::panel_geometry(editor, frame_w, frame_h);
-    let local_x = state.cursor_x.round() as i32 - panel_x as i32;
-    let local_y = state.cursor_y.round() as i32 - panel_y as i32;
-    if local_x < 0 || local_y < 0 || local_x >= panel_w || local_y >= panel_h {
-        return;
-    }
-    handle_click(&mut state, local_x, local_y, panel_w, panel_h);
-}
-
-fn open_overlay(hwnd: HWND, sidestep: Option<u32>) -> Result<()> {
-    let cfg_path = {
-        let state = lock_state();
-        if state.editor.is_some() {
-            return Ok(());
-        }
-        state.cfg_path.clone()
-    };
-
-    let Some(editor) = open_editor(&cfg_path, sidestep)? else {
-        log::debug!("ui: F ignored; current menu row is not a keybind target");
+    if !crate::skill_page::active() {
         return Ok(());
-    };
-
-    let mut client = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut client) };
-    let client_width = (client.right - client.left).max(1);
-    let client_height = (client.bottom - client.top).max(1);
-    let (frame_w, frame_h) = frame_size();
-    let frame_w = if frame_w > 1 { frame_w } else { client_width };
-    let frame_h = if frame_h > 1 { frame_h } else { client_height };
-    FRAME_W.store(frame_w, Ordering::Release);
-    FRAME_H.store(frame_h, Ordering::Release);
-
-    let uid = editor.uid;
-    let name = editor.name.clone();
-    let menu_uid = editor.menu_uid;
-    let menu_category = editor.menu_category;
-    let (panel_w, panel_h, panel_x, panel_y) = render::panel_geometry(&editor, frame_w, frame_h);
-
-    let mut state = lock_state();
-    state.game_hwnd = hwnd.0 as isize;
-    state.client_width = client_width;
-    state.client_height = client_height;
-    state.frame_width = frame_w;
-    state.frame_height = frame_h;
-    state.cursor_x = panel_x + panel_w as f32 * 0.5;
-    state.cursor_y = panel_y + panel_h as f32 * 0.5;
-    state.editor = Some(editor);
-    CURSOR_X.store(state.cursor_x.round() as i32, Ordering::Release);
-    CURSOR_Y.store(state.cursor_y.round() as i32, Ordering::Release);
-    CURSOR_VISIBLE.store(true, Ordering::Release);
-    game_overlay::retry_renderer_failure();
-    UI_OPEN.store(true, Ordering::Release);
-    game_overlay::release_cursor_clip();
-    game_overlay::reset_surface();
-    paint_worker::clear();
-    paint_worker::request_repaint();
-    log::warn!(
-        "ui: opened in-game key config uid={} name={} from menu uid={} category={}",
-        uid,
-        name,
-        menu_uid,
-        menu_category
-    );
-    Ok(())
+    }
+    i18n::set_lang(i18n::load_lang_from_cfg(&cfg_path));
+    CFG_PATH.set(cfg_path).map_err(|_| anyhow!("UI already initialized"))?;
+    native::install()
 }
 
-fn open_editor(cfg_path: &std::path::Path, sidestep: Option<u32>) -> Result<Option<Editor>> {
+fn open_editor(cfg_path: &std::path::Path) -> Result<Option<Editor>> {
     let snapshot = BindingSnapshot::load(cfg_path)?;
-    if let Some(uid) = sidestep {
-        return Ok(Editor::new(uid, snapshot));
-    }
     let Some(selection) = game_menu::current_selection() else {
         return Ok(None);
     };
@@ -373,8 +33,10 @@ fn open_editor(cfg_path: &std::path::Path, sidestep: Option<u32>) -> Result<Opti
         return Ok(None);
     }
     let uid = selection.uid;
-    if matches!(uid, crate::config::ASHINA_SIDESTEP | crate::config::ASHINA_RIGHT_SIDESTEP)
-        && !crate::inventory::sidestep_available(uid)
+    if matches!(
+        uid,
+        crate::config::ASHINA_SIDESTEP | crate::config::ASHINA_RIGHT_SIDESTEP
+    ) && !crate::inventory::sidestep_available(uid)
     {
         return Ok(None);
     }
@@ -386,38 +48,6 @@ fn open_editor(cfg_path: &std::path::Path, sidestep: Option<u32>) -> Result<Opti
     Ok(Some(editor))
 }
 
-fn request_close() {
-    let mut state = lock_state();
-    request_close_state(&mut state);
-}
-
-fn request_close_state(state: &mut UiState) {
-    let close = if let Some(editor) = state.editor.as_mut() {
-        if editor.modal.is_some() {
-            // Esc / F while a dialog is open only dismisses that dialog.
-            editor.modal_cancel();
-            false
-        } else {
-            editor.request_close();
-            editor.modal.is_none()
-        }
-    } else {
-        false
-    };
-    if close {
-        close_overlay(state);
-    }
-}
-
-fn close_overlay(state: &mut UiState) {
-    UI_OPEN.store(false, Ordering::Release);
-    CURSOR_VISIBLE.store(false, Ordering::Release);
-    game_overlay::reset_surface();
-    paint_worker::clear();
-    state.editor = None;
-    state.game_hwnd = 0;
-}
-
 #[derive(Debug)]
 enum ClickAction {
     None,
@@ -425,7 +55,6 @@ enum ClickAction {
     Save,
     SaveSchemes(Vec<Vec<KeyToken>>, bool),
     ResetNow,
-    Cancel,
     ApplyProfile(String),
     DeleteProfile(String),
     RenameProfile(String),
@@ -435,14 +64,11 @@ enum ClickAction {
 fn modal_action(editor: &mut Editor, index: usize) -> ClickAction {
     match editor.take_modal_action(index) {
         Some(ModalAction::Dismiss) | None => ClickAction::None,
-        Some(ModalAction::SaveAndClose) => ClickAction::Save,
-        Some(ModalAction::DiscardAndClose) => ClickAction::Close,
         Some(ModalAction::ApplyMode(mode)) => {
             editor.apply_mode(mode);
             ClickAction::None
         }
         Some(ModalAction::OverwriteAndSave(schemes)) => ClickAction::SaveSchemes(schemes, true),
-        Some(ModalAction::ResetAndClose) => ClickAction::ResetNow,
         Some(ModalAction::DeleteSelectedScheme) => {
             editor.delete_selected_scheme();
             ClickAction::None
@@ -452,172 +78,13 @@ fn modal_action(editor: &mut Editor, index: usize) -> ClickAction {
     }
 }
 
-fn click_action(editor: &mut Editor, w: i32, h: i32, x: i32, y: i32) -> ClickAction {
-    let l = layout(editor, w, h);
-
-    if let Some(panel) = l.modal_panel {
-        if panel.contains(x, y) {
-            for (index, button) in l.modal_buttons.iter().copied().enumerate() {
-                if button.contains(x, y) {
-                    return modal_action(editor,index);
-                }
-            }
-        }
-        return ClickAction::None;
-    }
-    if editor.modal.is_some() {
-        return ClickAction::None;
-    }
-
-    if l.switch_art.contains(x, y) {
-        editor.switch_art(editor.switch_target());
-        return ClickAction::None;
-    }
-
-    // Bottom buttons win over everything else: on small panels the key grid can
-    // overlap them, and a swallowed Save click would look like a no-op.
-    if l.save.contains(x, y) {
-        return ClickAction::Save;
-    }
-    if l.reset.contains(x, y) {
-        editor.request_reset();
-        return ClickAction::None;
-    }
-    if l.cancel.contains(x, y) {
-        return ClickAction::Cancel;
-    }
-
-    for (index, rect) in l.window_inputs.iter().copied().enumerate() {
-        if rect.contains(x, y) {
-            editor.activate_window(index);
-            return ClickAction::None;
-        }
-    }
-    if l.profile_prev.contains(x, y) {
-        editor.profile_prev();
-        return ClickAction::None;
-    }
-    if l.profile_next.contains(x, y) {
-        editor.profile_next();
-        return ClickAction::None;
-    }
-    if l.profile_name_input.contains(x, y) {
-        editor.activate_profile_name();
-        return ClickAction::None;
-    }
-    if l.profile_apply.contains(x, y) {
-        let Some(name) = editor.selected_profile().map(ToOwned::to_owned) else {
-            editor.show_message(i18n::pick("还没有可应用的方案。", "There is no profile to apply yet."));
-            return ClickAction::None;
-        };
-        if editor.is_dirty() {
-            editor.show_apply_profile_confirm(&name);
-            return ClickAction::None;
-        }
-        return ClickAction::ApplyProfile(name);
-    }
-    if l.profile_new.contains(x, y) {
-        return ClickAction::CreateProfile;
-    }
-    if l.profile_rename.contains(x, y) {
-        let Some(name) = editor.selected_profile().map(ToOwned::to_owned) else {
-            editor.show_message(i18n::pick(
-                "还没有可重命名的方案。",
-                "There is no profile to rename yet.",
-            ));
-            return ClickAction::None;
-        };
-        return ClickAction::RenameProfile(name);
-    }
-    if l.profile_delete.contains(x, y) {
-        let Some(name) = editor.selected_profile().map(ToOwned::to_owned) else {
-            editor.show_message(i18n::pick("还没有可删除的方案。", "There is no profile to delete yet."));
-            return ClickAction::None;
-        };
-        editor.show_delete_profile_confirm(&name);
-        return ClickAction::None;
-    }
-    if let Some(input) = l.tool_lock_input {
-        if input.contains(x, y) {
-            editor.activate_tool_lock();
-            return ClickAction::None;
-        }
-    }
-    if editor.tool_lock_is_active() {
-        editor.deactivate_tool_lock();
-    }
-    if editor.active_window().is_some() {
-        editor.deactivate_windows();
-    }
-    if editor.profile_name_is_active() {
-        editor.deactivate_profile_name();
-    }
-
-    for (index, rect) in l.scheme_buttons.iter().copied().enumerate() {
-        if rect.contains(x, y) {
-            editor.select_scheme(index);
-            return ClickAction::None;
-        }
-    }
-    if l.add_scheme.contains(x, y) {
-        editor.add_scheme();
-        return ClickAction::None;
-    }
-    if l.delete_scheme.contains(x, y) {
-        editor.request_delete_scheme();
-        return ClickAction::None;
-    }
-
-    if editor.mode_is_switchable() && l.mode_left.contains(x, y) {
-        editor.mode_prev();
-        return ClickAction::None;
-    }
-    if editor.mode_is_switchable() && l.mode_right.contains(x, y) {
-        editor.mode_next();
-        return ClickAction::None;
-    }
-    for (index, slot) in l.slots.iter().enumerate() {
-        if slot.contains(x, y) {
-            editor.click_slot(index);
-            return ClickAction::None;
-        }
-    }
-    for item in &l.grid {
-        if item.rect.contains(x, y) {
-            if item.disabled {
-                editor.show_message(i18n::pick(
-                    "当前版本暂不支持该键位",
-                    "This key is not supported in this version.",
-                ));
-            } else if let Some(token) = item.token {
-                editor.click_key(token);
-            }
-            return ClickAction::None;
-        }
-    }
-    ClickAction::None
-}
-
-fn handle_click(state: &mut UiState, x: i32, y: i32, w: i32, h: i32) {
-    paint_worker::request_repaint();
-    let action = {
-        let Some(editor) = state.editor.as_mut() else {
-            return;
-        };
-        click_action(editor, w, h, x, y)
-    };
-
-    apply_action(state, action);
-}
-
 fn apply_action(state: &mut UiState, action: ClickAction) {
     match action {
         ClickAction::None => {}
-        ClickAction::Close => close_overlay(state),
+        ClickAction::Close => state.editor = None,
         ClickAction::Save => save_editor(state),
         ClickAction::SaveSchemes(schemes, overwrite) => save_editor_schemes(state, schemes, overwrite),
         ClickAction::ResetNow => reset_editor_binding(state),
-        ClickAction::Cancel => request_close_state(state),
         ClickAction::ApplyProfile(name) => apply_profile_action(state, &name),
         ClickAction::DeleteProfile(name) => delete_profile_action(state, &name),
         ClickAction::RenameProfile(name) => rename_profile_action(state, &name),
@@ -639,10 +106,7 @@ fn save_editor(state: &mut UiState) {
             return;
         };
         if !editor.complete() {
-            editor.show_message(i18n::pick(
-                "请先填完整每组键位",
-                "Complete every scheme before saving.",
-            ));
+            editor.show_message(i18n::pick("请先填完整每组键位", "Complete every scheme before saving."));
             return;
         }
 
@@ -746,7 +210,7 @@ fn save_editor_schemes(state: &mut UiState, schemes: Vec<Vec<KeyToken>>, overwri
                 .unwrap_or((0, String::new(), editor::BindingMode::Two, 0));
             bindings::request_reload();
             log::warn!("ui: saved uid={uid} name={name} mode={mode:?} schemes={scheme_count} overwrite={overwrite}");
-            close_overlay(state);
+            state.editor = None;
         }
         Err(error) => {
             if let Some(editor) = state.editor.as_mut() {
@@ -789,7 +253,6 @@ fn reload_editor(state: &mut UiState) {
                 editor.menu_uid = menu_uid;
                 editor.menu_category = menu_category;
                 state.editor = Some(editor);
-                paint_worker::request_repaint();
             }
         }
         Err(error) => log::warn!("ui: cannot reload keybinds: {error:#}"),
@@ -823,7 +286,6 @@ fn create_profile_action(state: &mut UiState) {
                 editor.clear_profile_name();
                 editor.deactivate_profile_name();
             }
-            paint_worker::request_repaint();
             log::warn!("ui: created profile file={file}");
         }
         Err(error) => {
@@ -865,7 +327,6 @@ fn rename_profile_action(state: &mut UiState, file: &str) {
                 if let Some(index) = editor.profiles.iter().position(|name| name == &new_file) {
                     editor.profile_selected = index;
                 }
-                paint_worker::request_repaint();
             }
             log::warn!("ui: renamed profile {file} -> {new_file}");
         }
@@ -903,7 +364,7 @@ fn reset_editor_binding(state: &mut UiState) {
         Ok(()) => {
             bindings::request_reload();
             log::warn!("ui: reset uid={uid} name={name}");
-            close_overlay(state);
+            state.editor = None;
         }
         Err(error) => {
             if let Some(editor) = state.editor.as_mut() {
@@ -938,69 +399,9 @@ mod tests {
         editor.click_key(KeyToken::Attack);
         let state = UiState {
             editor: Some(editor),
-            frame_width: 800,
-            frame_height: 900,
-            cursor_x: 0.0,
-            cursor_y: 0.0,
             cfg_path: cfg.clone(),
-            game_hwnd: 0,
-            client_width: 800,
-            client_height: 900,
         };
         (state, dir)
-    }
-
-    #[test]
-    fn sidestep_button_preserves_edits_and_switches_between_sides() {
-        let (state, dir) = conflict_state();
-        let mut editor = state.editor.unwrap();
-        editor.menu_uid = editor.uid;
-        let original = editor.all_keys();
-        let click = |e: &mut Editor| {
-            let l = layout(e, 560, 900);
-            let button = l.switch_art;
-            assert!(l.title.r < button.l && l.category.r < button.l && button.b < l.mode.t);
-            click_action(e, 560, 900, button.l + 1, button.t + 1);
-        };
-        click(&mut editor);
-        assert!(editor.modal.is_some());
-        assert_eq!(editor.all_keys(), original);
-        assert_eq!(editor.uid, 5200);
-
-        let mut editor = Editor::new(7100, editor.snapshot).unwrap();
-        editor.menu_uid = 7100;
-        click(&mut editor);
-        assert_eq!(editor.uid, crate::config::ASHINA_SIDESTEP);
-        click(&mut editor);
-        assert_eq!(editor.uid, crate::config::ASHINA_RIGHT_SIDESTEP);
-        assert!(!editor.name.starts_with("UID "));
-        click(&mut editor);
-        assert_eq!(editor.uid, crate::config::ASHINA_SIDESTEP);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn sidestep_editor_needs_no_game_selection_or_new_cfg() {
-        let (state, dir) = conflict_state();
-        assert_eq!(sidestep_uid(VK_F.0 as u32), None);
-        let open = |key| open_editor(&state.cfg_path, sidestep_uid(key)).unwrap().unwrap();
-        let mut editor = open(VK_F6.0 as u32);
-        assert_eq!(editor.uid, crate::config::ASHINA_SIDESTEP);
-        assert!(!editor.name.starts_with("UID "));
-        editor.click_key(KeyToken::Left);
-        editor.click_key(KeyToken::Interact);
-        bindings::save_ui_schemes(&state.cfg_path, &editor.snapshot, editor.uid, editor.all_keys(), None).unwrap();
-        let mut right = open(VK_F7.0 as u32);
-        assert_eq!(right.uid, crate::config::ASHINA_RIGHT_SIDESTEP);
-        right.click_key(KeyToken::Right);
-        right.click_key(KeyToken::Attack);
-        bindings::save_ui_schemes(&state.cfg_path, &right.snapshot, right.uid, right.all_keys(), None).unwrap();
-        let saved = open(VK_F6.0 as u32);
-        assert_eq!(saved.selected_keys(), vec![KeyToken::Left, KeyToken::Interact]);
-        let saved = open(VK_F7.0 as u32);
-        assert_eq!(saved.selected_keys(), vec![KeyToken::Right, KeyToken::Attack]);
-        assert_eq!(saved.snapshot.entries_for_uid(7100).len(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1016,69 +417,6 @@ mod tests {
             .expect("overwrite modal should be shown");
         assert!(matches!(modal.buttons[0].action, ModalAction::OverwriteAndSave(_)));
         assert!(matches!(modal.buttons[1].action, ModalAction::Dismiss));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    #[test]
-    fn save_button_click_requests_save() {
-        let (mut state, dir) = conflict_state();
-        let (w, h) = (560, 1013);
-        let l = layout(state.editor.as_ref().unwrap(), w, h);
-        let (x, y) = ((l.save.l + l.save.r) / 2, (l.save.t + l.save.b) / 2);
-        let action = {
-            let editor = state.editor.as_mut().unwrap();
-            click_action(editor, w, h, x, y)
-        };
-        assert!(matches!(action, ClickAction::Save), "save click must not be swallowed");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn overwrite_button_runs_the_overwriting_save() {
-        let (mut state, dir) = conflict_state();
-        save_editor(&mut state);
-        let (w, h) = (560, 1013);
-        let l = layout(state.editor.as_ref().unwrap(), w, h);
-        let rect = l.modal_buttons[0];
-        let (x, y) = ((rect.l + rect.r) / 2, (rect.t + rect.b) / 2);
-        let action = {
-            let editor = state.editor.as_mut().unwrap();
-            click_action(editor, w, h, x, y)
-        };
-        let ClickAction::SaveSchemes(schemes, overwrite) = action else {
-            panic!("overwrite button must request an overwriting save");
-        };
-        assert!(overwrite);
-        let snapshot = state.editor.as_ref().unwrap().snapshot.clone();
-        bindings::save_ui_schemes_overwrite(&state.cfg_path, &snapshot, 5200, schemes, None).unwrap();
-        let json = std::fs::read_to_string(dir.join(bindings::KEYBIND_FILE)).unwrap();
-        assert!(json.contains("\"uid\":5200"));
-        assert!(!json.contains("\"uid\":7100"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    #[test]
-    fn save_click_wins_over_an_overlapping_key_grid() {
-        let (mut state, dir) = conflict_state();
-        // A short panel makes the key grid overlap the bottom buttons.
-        let (w, h) = (560, 680);
-        let l = layout(state.editor.as_ref().unwrap(), w, h);
-        let (x, y) = ((l.save.l + l.save.r) / 2, (l.save.t + l.save.b) / 2);
-        assert!(l.grid.iter().any(|item| item.rect.contains(x, y)));
-
-        let action = {
-            let editor = state.editor.as_mut().unwrap();
-            click_action(editor, w, h, x, y)
-        };
-        assert!(
-            matches!(action, ClickAction::Save),
-            "save must win over overlapping grid cells"
-        );
-
-        // The click reaches the save flow, which asks before overwriting.
-        save_editor(&mut state);
-        assert!(matches!(
-            state.editor.as_ref().unwrap().modal.as_ref().unwrap().buttons[0].action,
-            ModalAction::OverwriteAndSave(_)
-        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

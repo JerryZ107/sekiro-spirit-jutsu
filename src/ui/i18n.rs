@@ -4,10 +4,7 @@ use std::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
-use crate::{
-    binding_validation::BindingValidationError,
-    bindings::{BindingCategory, BindingSource, KeyToken},
-};
+use crate::{binding_validation::BindingValidationError, bindings::KeyToken};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lang {
@@ -41,24 +38,6 @@ impl Lang {
                 KeyToken::ProstheticUse => "Use Tool",
                 KeyToken::ProstheticSwitch => "Switch Tool",
             },
-        }
-    }
-
-    pub(crate) fn category_label(self, category: BindingCategory) -> &'static str {
-        match (self, category) {
-            (Lang::Zh, BindingCategory::CombatArt) => "流派招式",
-            (Lang::Zh, BindingCategory::Prosthetic) => "义手忍具",
-            (Lang::En, BindingCategory::CombatArt) => "Combat Art",
-            (Lang::En, BindingCategory::Prosthetic) => "Prosthetic",
-        }
-    }
-
-    pub(crate) fn source_label(self, source: BindingSource) -> &'static str {
-        match (self, source) {
-            (Lang::Zh, BindingSource::Json) => "来源：键位 JSON",
-            (Lang::Zh, BindingSource::None) => "来源：未配置",
-            (Lang::En, BindingSource::Json) => "Source: keybind JSON",
-            (Lang::En, BindingSource::None) => "Source: unset",
         }
     }
 
@@ -128,14 +107,6 @@ pub(crate) fn is_en() -> bool {
 
 pub(crate) fn key_label(token: KeyToken) -> &'static str {
     lang().key_label(token)
-}
-
-pub(crate) fn category_label(category: BindingCategory) -> &'static str {
-    lang().category_label(category)
-}
-
-pub(crate) fn source_label(source: BindingSource) -> &'static str {
-    lang().source_label(source)
 }
 
 pub(crate) fn validation_error(error: BindingValidationError) -> String {
@@ -225,8 +196,5 @@ mod tests {
     #[test]
     fn english_ui_labels_are_localized() {
         assert_eq!(Lang::En.key_label(KeyToken::ProstheticSwitch), "Switch Tool");
-        assert_eq!(Lang::En.category_label(BindingCategory::CombatArt), "Combat Art");
-        assert_eq!(Lang::En.source_label(BindingSource::Json), "Source: keybind JSON");
-        assert_eq!(Lang::En.source_label(BindingSource::None), "Source: unset");
     }
 }

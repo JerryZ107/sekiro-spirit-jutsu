@@ -63,6 +63,17 @@ function IniLayout($ini) {
     return $layout
 }
 
+function Get-ActiveDirectory {
+    if ((Observe $iniName) -eq '-') { return 'mods' }
+    $layout=IniLayout (Read-Ini)
+    $dir=$layout.keys.modOverrideDirectory.value
+    if (!$dir -or $dir -eq '""') { $dir=$required.modOverrideDirectory }
+    $dir=$dir.Trim('"').Replace('\','/').TrimEnd('/') -replace '^/','' -replace '^(\./)+',''
+    if ($dir -match '^(BI-data|BI-backups)(/|$)') { throw "Reserved folder: $dir" }
+    LocalPath $dir | Out-Null
+    return $dir
+}
+
 function Prepare-Ini {
     $watch[$iniName]=$true
     $hash=Observe $iniName
@@ -73,11 +84,7 @@ function Prepare-Ini {
     }
     $ini=Read-Ini
     $layout=IniLayout $ini
-    $dir=$layout.keys.modOverrideDirectory.value
-    if (!$dir -or $dir -eq '""') { $dir=$required.modOverrideDirectory }
-    $dir=$dir.Trim('"').Replace('\','/').TrimEnd('/') -replace '^/','' -replace '^(\./)+',''
-    if ($dir -match '^(BI-data|BI-backups)(/|$)') { throw "Reserved folder: $dir" }
-    LocalPath $dir | Out-Null
+    $dir=$active
     if (!$state.ini) { $state.ini=@{keys=@{}; header=$false; partial=$false} }
     $journal=$state.ini
     if ($state.files[$iniName] -and $hash -ne $state.files[$iniName].hash) { $journal.partial=$true }
@@ -175,7 +182,7 @@ function Prepare-Loader($chain) {
             throw "ModEngine 文件名被其他组件占用 / File conflict: $engineName"
         }
         if ($isEngine -and $proxy -ne $engine -and $engine -ne $state.files[$engineName].hash) {
-            throw '检测到两份不同的 ModEngine / Conflicting ModEngine versions'
+            throw "检测到两份不同的 ModEngine / Conflicting ModEngine versions: $proxyName, $engineName"
         }
     }
     if ($isEngine) {

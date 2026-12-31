@@ -1,6 +1,6 @@
 use super::i18n;
 use crate::binding_validation::BindingValidationError;
-use crate::bindings::{BindingCategory, BindingSnapshot, BindingSource, KeyToken};
+use crate::bindings::{BindingCategory, BindingSnapshot, KeyToken};
 use crate::config::{ASHINA_RIGHT_SIDESTEP, ASHINA_SIDESTEP, ComboWindows};
 
 /// Number of global combo-window inputs shown in the editor.
@@ -141,38 +141,11 @@ fn legal_modes(category: BindingCategory) -> &'static [BindingMode] {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Rect {
-    pub l: i32,
-    pub t: i32,
-    pub r: i32,
-    pub b: i32,
-}
-
-impl Rect {
-    pub fn new(l: i32, t: i32, r: i32, b: i32) -> Rect {
-        Rect { l, t, r, b }
-    }
-    pub fn contains(self, x: i32, y: i32) -> bool {
-        x >= self.l && x < self.r && y >= self.t && y < self.b
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModalButtonStyle {
-    Primary,
-    Danger,
-    Neutral,
-}
-
 #[derive(Clone, Debug)]
 pub enum ModalAction {
     Dismiss,
-    SaveAndClose,
-    DiscardAndClose,
     ApplyMode(BindingMode),
     OverwriteAndSave(Vec<Vec<KeyToken>>),
-    ResetAndClose,
     DeleteSelectedScheme,
     ApplyProfile(String),
     DeleteProfile(String),
@@ -182,7 +155,6 @@ pub enum ModalAction {
 pub struct ModalButton {
     pub label: String,
     pub action: ModalAction,
-    pub style: ModalButtonStyle,
 }
 
 #[derive(Clone, Debug)]
@@ -231,7 +203,6 @@ pub struct Editor {
     pub uid: u32,
     pub name: String,
     pub category: BindingCategory,
-    pub source: BindingSource,
     pub menu_uid: u32,
     pub menu_category: u32,
     pub schemes: Vec<SchemeDraft>,
@@ -263,7 +234,8 @@ impl Editor {
         let name = snapshot
             .name(uid)
             .filter(|name| {
-                uid != ASHINA_SIDESTEP || !matches!(*name, "苇名·侧身" | "苇名流·侧身" | "苇名流侧身" | "Ashina Sidestep")
+                uid != ASHINA_SIDESTEP
+                    || !matches!(*name, "苇名·侧身" | "苇名流·侧身" | "苇名流侧身" | "Ashina Sidestep")
             })
             .or_else(|| match uid {
                 ASHINA_SIDESTEP => Some(i18n::pick("苇名流·左侧身", "Ashina Left Sidestep")),
@@ -273,10 +245,6 @@ impl Editor {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("UID {uid}"));
         let existing = snapshot.entries_for_uid(uid);
-        let source = existing
-            .first()
-            .map(|entry| entry.source)
-            .unwrap_or(BindingSource::None);
         let mut schemes: Vec<SchemeDraft> = existing
             .iter()
             .map(|entry| SchemeDraft::from_keys(&entry.keys))
@@ -303,7 +271,6 @@ impl Editor {
             uid,
             name,
             category,
-            source,
             menu_uid: 0,
             menu_category: 0,
             schemes,
@@ -329,31 +296,6 @@ impl Editor {
         self.schemes != self.original
             || self.tool_lock_text != self.tool_lock_original_text
             || self.windows.iter().any(WindowField::is_dirty)
-    }
-
-    pub fn switch_target(&self) -> u32 {
-        match self.uid {
-            ASHINA_SIDESTEP => ASHINA_RIGHT_SIDESTEP,
-            _ => ASHINA_SIDESTEP,
-        }
-    }
-
-    pub fn switch_art(&mut self, target: u32) {
-        if self.modal.is_some() {
-            return;
-        }
-        if self.is_dirty() || !self.profile_name_text.is_empty() {
-            self.show_message(i18n::pick(
-                "请先保存或取消当前更改，再切换招式。",
-                "Save or cancel your changes before switching arts.",
-            ));
-            return;
-        }
-        if let Some(mut next) = Self::new(target, self.snapshot.clone()) {
-            next.menu_uid = self.menu_uid;
-            next.menu_category = self.menu_category;
-            *self = next;
-        }
     }
 
     pub fn has_tool_lock_setting(&self) -> bool {
@@ -625,12 +567,10 @@ impl Editor {
                 ModalButton {
                     label: i18n::pick("应用方案", "Apply").into(),
                     action: ModalAction::ApplyProfile(name.to_string()),
-                    style: ModalButtonStyle::Primary,
                 },
                 ModalButton {
                     label: i18n::pick("取消", "Cancel").into(),
                     action: ModalAction::Dismiss,
-                    style: ModalButtonStyle::Neutral,
                 },
             ],
         });
@@ -648,12 +588,10 @@ impl Editor {
                 ModalButton {
                     label: i18n::pick("确认删除", "Delete").into(),
                     action: ModalAction::DeleteProfile(name.to_string()),
-                    style: ModalButtonStyle::Danger,
                 },
                 ModalButton {
                     label: i18n::pick("取消", "Cancel").into(),
                     action: ModalAction::Dismiss,
-                    style: ModalButtonStyle::Neutral,
                 },
             ],
         });
@@ -704,24 +642,6 @@ impl Editor {
             })
             .collect::<Vec<_>>()
             .join("-")
-    }
-
-    pub fn category_label(&self) -> &'static str {
-        match self.category {
-            BindingCategory::CombatArt => i18n::category_label(BindingCategory::CombatArt),
-            BindingCategory::Prosthetic => i18n::category_label(BindingCategory::Prosthetic),
-        }
-    }
-
-    pub fn source_label(&self) -> &'static str {
-        match self.source {
-            BindingSource::Json => i18n::source_label(BindingSource::Json),
-            BindingSource::None => i18n::source_label(BindingSource::None),
-        }
-    }
-
-    pub fn mode_is_switchable(&self) -> bool {
-        legal_modes(self.category).len() > 1
     }
 
     fn mode_position(&self) -> Option<usize> {
@@ -788,12 +708,10 @@ impl Editor {
                 ModalButton {
                     label: i18n::pick("确认切换", "Switch").into(),
                     action: ModalAction::ApplyMode(mode),
-                    style: ModalButtonStyle::Primary,
                 },
                 ModalButton {
                     label: i18n::pick("取消", "Cancel").into(),
                     action: ModalAction::Dismiss,
-                    style: ModalButtonStyle::Neutral,
                 },
             ],
         });
@@ -832,12 +750,10 @@ impl Editor {
                 ModalButton {
                     label: i18n::pick("确认删除", "Delete").into(),
                     action: ModalAction::DeleteSelectedScheme,
-                    style: ModalButtonStyle::Danger,
                 },
                 ModalButton {
                     label: i18n::pick("取消", "Cancel").into(),
                     action: ModalAction::Dismiss,
-                    style: ModalButtonStyle::Neutral,
                 },
             ],
         });
@@ -859,8 +775,9 @@ impl Editor {
 
     pub(super) fn replace_key(&mut self, index: usize, key: KeyToken) {
         if index >= self.slots().len()
-            || (key.is_prosthetic() && (!self.has_tool_lock_setting() || index+1 != self.slots().len()))
-            || (self.slots().len()==1 && !key.is_prosthetic()) {
+            || (key.is_prosthetic() && (!self.has_tool_lock_setting() || index + 1 != self.slots().len()))
+            || (self.slots().len() == 1 && !key.is_prosthetic())
+        {
             return;
         }
         let prior = self.slots()[index];
@@ -871,10 +788,15 @@ impl Editor {
         }
     }
 
-    pub(super) fn adjust_window(&mut self,index:usize,step:i32){
-        let Some(field)=self.windows.get_mut(index) else{return};
-        let Ok(ms)=field.parse_ms() else {self.show_message(&window_error());return};
-        field.text=format_window_ms((ms as i32+step*50).clamp(10,5000) as u32);
+    pub(super) fn adjust_window(&mut self, index: usize, step: i32) {
+        let Some(field) = self.windows.get_mut(index) else {
+            return;
+        };
+        let Ok(ms) = field.parse_ms() else {
+            self.show_message(&window_error());
+            return;
+        };
+        field.text = format_window_ms((ms as i32 + step * 50).clamp(10, 5000) as u32);
     }
 
     pub fn click_slot(&mut self, index: usize) {
@@ -885,6 +807,7 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
     pub fn click_key(&mut self, token: KeyToken) {
         let mode = self.mode();
         if self.selected_scheme().slots.iter().all(Option::is_some) {
@@ -968,7 +891,6 @@ impl Editor {
             buttons: vec![ModalButton {
                 label: i18n::pick("确定", "OK").into(),
                 action: ModalAction::Dismiss,
-                style: ModalButtonStyle::Primary,
             }],
         });
     }
@@ -986,66 +908,10 @@ impl Editor {
                 ModalButton {
                     label: i18n::pick("覆盖原键位", "Overwrite").into(),
                     action: ModalAction::OverwriteAndSave(schemes),
-                    style: ModalButtonStyle::Primary,
                 },
                 ModalButton {
                     label: i18n::pick("取消", "Cancel").into(),
                     action: ModalAction::Dismiss,
-                    style: ModalButtonStyle::Neutral,
-                },
-            ],
-        });
-    }
-
-    pub fn request_close(&mut self) {
-        if self.is_dirty() {
-            self.modal = Some(Modal {
-                message: i18n::pick(
-                    "有未保存的键位修改，是否保存后退出？",
-                    "You have unsaved changes. Save before closing?",
-                )
-                .into(),
-                buttons: vec![
-                    ModalButton {
-                        label: i18n::pick("是", "Yes").into(),
-                        action: ModalAction::SaveAndClose,
-                        style: ModalButtonStyle::Primary,
-                    },
-                    ModalButton {
-                        label: i18n::pick("否", "No").into(),
-                        action: ModalAction::DiscardAndClose,
-                        style: ModalButtonStyle::Danger,
-                    },
-                    ModalButton {
-                        label: i18n::pick("取消", "Cancel").into(),
-                        action: ModalAction::Dismiss,
-                        style: ModalButtonStyle::Neutral,
-                    },
-                ],
-            });
-        }
-    }
-
-    /// Reset removes every trigger binding for this skill/prosthetic. The
-    /// confirmation also tells the user how to replace individual slots without
-    /// using the reset path.
-    pub fn request_reset(&mut self) {
-        self.modal = Some(Modal {
-            message: i18n::pick(
-                "确定要重置此技能/忍具的触发键位吗？\n\n（若要更换键位，请先点击对应槽位以移除。）",
-                "Reset every trigger key for this combat art / prosthetic?\n\n(To change one key, click its slot to remove it first.)",
-            )
-            .into(),
-            buttons: vec![
-                ModalButton {
-                    label: i18n::pick("确认重置", "Reset").into(),
-                    action: ModalAction::ResetAndClose,
-                    style: ModalButtonStyle::Danger,
-                },
-                ModalButton {
-                    label: i18n::pick("取消", "Cancel").into(),
-                    action: ModalAction::Dismiss,
-                    style: ModalButtonStyle::Neutral,
                 },
             ],
         });
@@ -1055,344 +921,6 @@ impl Editor {
         let action = self.modal.as_ref()?.buttons.get(button_index)?.action.clone();
         self.modal = None;
         Some(action)
-    }
-
-    pub fn modal_cancel(&mut self) {
-        self.modal = None;
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct GridItem {
-    pub rect: Rect,
-    pub label: String,
-    pub token: Option<KeyToken>,
-    pub disabled: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct Layout {
-    pub panel: Rect,
-    pub title: Rect,
-    pub switch_art: Rect,
-    pub category: Rect,
-    pub mode: Rect,
-    pub mode_left: Rect,
-    pub mode_right: Rect,
-    pub scheme_title: Rect,
-    pub scheme_buttons: Vec<Rect>,
-    pub add_scheme: Rect,
-    pub delete_scheme: Rect,
-    pub slots: Vec<Rect>,
-    pub tool_lock_label: Option<Rect>,
-    pub tool_lock_input: Option<Rect>,
-    /// Global combo-window rows: pair / first-middle / middle-tail.
-    pub window_labels: Vec<Rect>,
-    pub window_inputs: Vec<Rect>,
-    /// Keybind-profile section, sitting right above the key grid.
-    pub profile_title: Rect,
-    pub profile_prev: Rect,
-    pub profile_current: Rect,
-    pub profile_next: Rect,
-    pub profile_apply: Rect,
-    pub profile_name_label: Rect,
-    pub profile_name_input: Rect,
-    pub profile_new: Rect,
-    pub profile_rename: Rect,
-    pub profile_delete: Rect,
-    pub grid: Vec<GridItem>,
-    pub save: Rect,
-    pub reset: Rect,
-    pub cancel: Rect,
-    pub footnote: Rect,
-    pub modal_panel: Option<Rect>,
-    pub modal_buttons: Vec<Rect>,
-}
-
-pub fn grid_items(editor: &Editor) -> Vec<(String, Option<KeyToken>, bool)> {
-    let mut out = Vec::new();
-    if editor.mode() == BindingMode::Single {
-        out.push((
-            i18n::key_label(KeyToken::ProstheticUse).into(),
-            Some(KeyToken::ProstheticUse),
-            false,
-        ));
-        out.push((
-            i18n::key_label(KeyToken::ProstheticSwitch).into(),
-            Some(KeyToken::ProstheticSwitch),
-            false,
-        ));
-        return out;
-    }
-    for token in KeyToken::ALL_NORMAL {
-        out.push((i18n::key_label(token).into(), Some(token), false));
-    }
-    match editor.category {
-        BindingCategory::CombatArt => {
-            out.push((
-                i18n::pick("忍具键（仅义手忍具）", "Use Tool").into(),
-                Some(KeyToken::ProstheticUse),
-                true,
-            ));
-            out.push((
-                i18n::pick("忍具切换键（仅义手忍具）", "Switch Tool").into(),
-                Some(KeyToken::ProstheticSwitch),
-                true,
-            ));
-        }
-        BindingCategory::Prosthetic => {
-            out.push((
-                i18n::key_label(KeyToken::ProstheticUse).into(),
-                Some(KeyToken::ProstheticUse),
-                false,
-            ));
-            out.push((
-                i18n::key_label(KeyToken::ProstheticSwitch).into(),
-                Some(KeyToken::ProstheticSwitch),
-                false,
-            ));
-        }
-    }
-    out
-}
-
-pub fn layout(editor: &Editor, w: i32, h: i32) -> Layout {
-    let m = 18;
-    let panel = Rect::new(0, 0, w, h);
-    let content_l = m;
-    let content_r = w - m;
-    let switch_art = Rect::new(content_r - (w / 3).min(240), 26, content_r, 70);
-    let header_r = switch_art.l - 8;
-    let title = Rect::new(content_l, 14, header_r, 58);
-    let category = Rect::new(content_l, 58, header_r, 82);
-    let mode_rect = Rect::new(content_l, 92, content_r, 134);
-    let arrow_w = 42;
-    let mode_left = Rect::new(content_l, mode_rect.t, content_l + arrow_w, mode_rect.b);
-    let mode_right = Rect::new(content_r - arrow_w, mode_rect.t, content_r, mode_rect.b);
-    let scheme_title = Rect::new(content_l, 142, content_r, 166);
-    let scheme_top = 172;
-    let scheme_gap = 6;
-    let scheme_btn_h = 32;
-    let scheme_cols = 2usize;
-    let scheme_rows = (editor.schemes.len() + scheme_cols - 1) / scheme_cols;
-    let scheme_rows = scheme_rows.max(1);
-    let scheme_w = (content_r - content_l - scheme_gap) / 2;
-    let mut scheme_buttons = Vec::with_capacity(editor.schemes.len());
-    for index in 0..editor.schemes.len() {
-        let col = index % scheme_cols;
-        let row = index / scheme_cols;
-        let l = content_l + col as i32 * (scheme_w + scheme_gap);
-        let t = scheme_top + row as i32 * (scheme_btn_h + scheme_gap);
-        scheme_buttons.push(Rect::new(l, t, l + scheme_w, t + scheme_btn_h));
-    }
-    let scheme_bottom = scheme_top + scheme_rows as i32 * (scheme_btn_h + scheme_gap);
-
-    let actions_top = scheme_bottom + 2;
-    let action_gap = 8;
-    let action_w = (content_r - content_l - action_gap) / 2;
-    let add_scheme = Rect::new(content_l, actions_top, content_l + action_w, actions_top + 32);
-    let delete_scheme = Rect::new(
-        content_l + action_w + action_gap,
-        actions_top,
-        content_r,
-        actions_top + 32,
-    );
-
-    let lock_top = actions_top + 42;
-    let input_w = 150;
-    let (tool_lock_label, tool_lock_input, windows_top) = if editor.has_tool_lock_setting() {
-        (
-            Some(Rect::new(content_l, lock_top, content_r - input_w - 10, lock_top + 34)),
-            Some(Rect::new(content_r - input_w, lock_top, content_r, lock_top + 34)),
-            lock_top + 42,
-        )
-    } else {
-        (None, None, lock_top)
-    };
-    // Three global windows, one per row, shared by every binding.
-    let window_row = 42;
-    let mut window_labels = Vec::with_capacity(WINDOW_FIELD_COUNT);
-    let mut window_inputs = Vec::with_capacity(WINDOW_FIELD_COUNT);
-    for index in 0..WINDOW_FIELD_COUNT {
-        let top = windows_top + index as i32 * window_row;
-        window_labels.push(Rect::new(content_l, top, content_r - input_w - 10, top + 34));
-        window_inputs.push(Rect::new(content_r - input_w, top, content_r, top + 34));
-    }
-    let slots_top = windows_top + WINDOW_FIELD_COUNT as i32 * window_row + 8;
-    let slots_h = 82;
-    let slot_gap = 10;
-    let n = editor.slots().len() as i32;
-    let mut slots = Vec::with_capacity(n as usize);
-    if n == 1 {
-        slots.push(Rect::new(
-            content_l + 90,
-            slots_top,
-            content_r - 90,
-            slots_top + slots_h,
-        ));
-    } else {
-        // First -> second -> third are laid out left-to-right.
-        let width = (content_r - content_l - slot_gap * (n - 1)) / n;
-        for index in 0..n {
-            let l = content_l + index * (width + slot_gap);
-            let r = if index + 1 == n { content_r } else { l + width };
-            slots.push(Rect::new(l, slots_top, r, slots_top + slots_h));
-        }
-    }
-
-    // Keybind profiles: selector + apply on one row, name + new/delete below.
-    let profile_top = slots_top + slots_h + 12;
-    let width = content_r - content_l;
-    let row_h = 34;
-    let row_gap = 6;
-    let label_w = (width * 14 / 100).clamp(56, 110);
-    let arrow_w = 34;
-    let name_w = (width * 40 / 100).clamp(140, 320);
-    let profile_title = Rect::new(content_l, profile_top, content_l + label_w, profile_top + row_h);
-    let profile_prev = Rect::new(
-        profile_title.r + row_gap,
-        profile_top,
-        profile_title.r + row_gap + arrow_w,
-        profile_top + row_h,
-    );
-    let profile_current = Rect::new(
-        profile_prev.r + row_gap,
-        profile_top,
-        profile_prev.r + row_gap + name_w,
-        profile_top + row_h,
-    );
-    let profile_next = Rect::new(
-        profile_current.r + row_gap,
-        profile_top,
-        profile_current.r + row_gap + arrow_w,
-        profile_top + row_h,
-    );
-    let apply_w = 110;
-    let profile_apply = Rect::new(content_r - apply_w, profile_top, content_r, profile_top + row_h);
-    let profile_row2 = profile_top + row_h + row_gap;
-    let profile_name_label = Rect::new(content_l, profile_row2, content_l + label_w, profile_row2 + row_h);
-    let profile_name_input = Rect::new(
-        profile_name_label.r + row_gap,
-        profile_row2,
-        profile_name_label.r + row_gap + name_w,
-        profile_row2 + row_h,
-    );
-    let buttons_left = profile_name_input.r + row_gap;
-    let button_w = ((content_r - buttons_left - 2 * row_gap) / 3).max(60);
-    let profile_new = Rect::new(
-        buttons_left,
-        profile_row2,
-        buttons_left + button_w,
-        profile_row2 + row_h,
-    );
-    let profile_rename = Rect::new(
-        profile_new.r + row_gap,
-        profile_row2,
-        profile_new.r + row_gap + button_w,
-        profile_row2 + row_h,
-    );
-    let profile_delete = Rect::new(
-        profile_rename.r + row_gap,
-        profile_row2,
-        content_r,
-        profile_row2 + row_h,
-    );
-
-    let grid_top = profile_row2 + row_h + 12;
-    let gap = 6;
-    let items = grid_items(editor);
-    let cols = 4usize;
-    let rows = (items.len() + cols - 1) / cols;
-    let cell_w = (content_r - content_l - gap * (cols as i32 - 1)) / cols as i32;
-    let cell_h = 40;
-    let mut grid = Vec::with_capacity(items.len());
-    for (i, (label, token, disabled)) in items.into_iter().enumerate() {
-        let col = (i % cols) as i32;
-        let row = (i / cols) as i32;
-        let l = content_l + col * (cell_w + gap);
-        let t = grid_top + row * (cell_h + gap);
-        grid.push(GridItem {
-            rect: Rect::new(l, t, l + cell_w, t + cell_h),
-            label,
-            token,
-            disabled,
-        });
-    }
-    let grid_bottom = grid_top + rows as i32 * (cell_h + gap);
-    let footnote = Rect::new(content_l, grid_bottom + 8, content_r, grid_bottom + 30);
-
-    let button_y = h - 56;
-    let button_gap = 8;
-    let button_w = (content_r - content_l - button_gap * 2) / 3;
-    let save = Rect::new(content_l, button_y, content_l + button_w, h - 18);
-    let reset = Rect::new(
-        content_l + button_w + button_gap,
-        button_y,
-        content_l + button_w * 2 + button_gap,
-        h - 18,
-    );
-    let cancel = Rect::new(content_l + button_w * 2 + button_gap * 2, button_y, content_r, h - 18);
-
-    let mut modal_panel = None;
-    let mut modal_buttons = Vec::new();
-    if let Some(modal) = editor.modal.as_ref() {
-        let button_count = modal.buttons.len().max(1) as i32;
-        let mw = (w - 80).min(640).max(380);
-        let mh = if button_count >= 3 { 210 } else { 180 };
-        let ml = (w - mw) / 2;
-        let mt = (h - mh) / 2;
-        let mp = Rect::new(ml, mt, ml + mw, mt + mh);
-        modal_panel = Some(mp);
-
-        let by = mt + mh - 56;
-        if button_count == 1 {
-            modal_buttons.push(Rect::new(ml + mw / 2 - 70, by, ml + mw / 2 + 70, mt + mh - 20));
-        } else {
-            let margin = 20;
-            let btn_gap = 8;
-            let total_w = mw - margin * 2;
-            let bw = (total_w - btn_gap * (button_count - 1)) / button_count;
-            for index in 0..button_count {
-                let l = ml + margin + index * (bw + btn_gap);
-                modal_buttons.push(Rect::new(l, by, l + bw, mt + mh - 20));
-            }
-        }
-    }
-
-    Layout {
-        panel,
-        title,
-        switch_art,
-        category,
-        mode: mode_rect,
-        mode_left,
-        mode_right,
-        scheme_title,
-        scheme_buttons,
-        add_scheme,
-        delete_scheme,
-        slots,
-        tool_lock_label,
-        tool_lock_input,
-        window_labels,
-        window_inputs,
-        profile_title,
-        profile_prev,
-        profile_current,
-        profile_next,
-        profile_apply,
-        profile_name_label,
-        profile_name_input,
-        profile_new,
-        profile_rename,
-        profile_delete,
-        grid,
-        save,
-        reset,
-        cancel,
-        footnote,
-        modal_panel,
-        modal_buttons,
     }
 }
 
@@ -1426,14 +954,7 @@ mod tests {
         let mut names = HashMap::new();
         names.insert(uid, "测试技能".to_string());
         BindingSnapshot {
-            entries: schemes
-                .into_iter()
-                .map(|keys| BindingEntry {
-                    uid,
-                    keys,
-                    source: BindingSource::Json,
-                })
-                .collect(),
+            entries: schemes.into_iter().map(|keys| BindingEntry { uid, keys }).collect(),
             names,
             tool_lock_ms: Default::default(),
             tool_lock_override_ms: Default::default(),
@@ -1455,7 +976,6 @@ mod tests {
     fn editor_prefills_existing_json_binding() {
         let e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
         assert_eq!(e.slots(), &[Some(KeyToken::Interact), Some(KeyToken::Attack)]);
-        assert_eq!(e.source, BindingSource::Json);
         assert_eq!(e.selected_index, 0);
     }
 
@@ -1627,47 +1147,12 @@ mod tests {
     }
 
     #[test]
-    fn arrow_from_two_key_mode_shows_three_slot_ui_for_both_categories() {
-        for uid in [7100, 70500] {
-            let mut e = editor(uid, vec![KeyToken::Up, KeyToken::Attack]);
-            assert!(e.mode_is_switchable());
-            e.mode_next();
-            assert_eq!(e.mode(), BindingMode::Three);
-            let l = layout(&e, 800, 700);
-            assert_eq!(l.slots.len(), 3);
-            assert!(l.slots[0].r <= l.slots[1].l);
-            assert!(l.slots[1].r <= l.slots[2].l);
-        }
-    }
-
-    #[test]
     fn adding_scheme_in_three_key_mode_keeps_three_slots() {
         let mut e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
         e.mode_next();
         e.add_scheme();
         assert_eq!(e.mode(), BindingMode::Three);
         assert_eq!(e.slots(), &[None, None, None]);
-    }
-
-    #[test]
-    fn prosthetic_editor_exposes_and_parses_multi_hit_lock() {
-        let mut e = editor(70500, vec![KeyToken::Interact, KeyToken::ProstheticUse]);
-        assert!(e.has_tool_lock_setting());
-        let l = layout(&e, 800, 760);
-        assert!(l.tool_lock_input.is_some());
-        assert!(l.tool_lock_input.unwrap().b <= l.slots[0].t);
-
-        e.activate_tool_lock();
-        for ch in "0.85".chars() {
-            e.push_tool_lock_char(ch);
-        }
-        assert_eq!(e.tool_lock_text(), "0.85");
-        assert_eq!(e.tool_lock_save_value().unwrap(), Some(850));
-
-        let art = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        assert!(!art.has_tool_lock_setting());
-        assert!(art.tool_lock_save_value().unwrap().is_none());
-        assert!(layout(&art, 800, 760).tool_lock_input.is_none());
     }
 
     #[test]
@@ -1678,58 +1163,6 @@ mod tests {
             e.push_tool_lock_char(ch);
         }
         assert!(e.tool_lock_save_value().is_err());
-    }
-
-    #[test]
-    fn combo_window_rows_are_shown_under_the_lock_row_and_parse_seconds() {
-        // Prosthetic editor: lock row, then the three window rows, then slots.
-        let mut e = editor(70500, vec![KeyToken::Interact, KeyToken::ProstheticUse]);
-        let l = layout(&e, 800, 900);
-        assert_eq!(l.window_inputs.len(), 3);
-        assert!(l.tool_lock_input.unwrap().b <= l.window_labels[0].t);
-        assert!(l.window_inputs[0].b <= l.window_labels[1].t);
-        assert!(l.window_inputs[2].b <= l.slots[0].t);
-
-        // Combat-art editor: same three rows, no lock row.
-        let art = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        let l = layout(&art, 800, 900);
-        assert!(l.tool_lock_input.is_none());
-        assert_eq!(l.window_inputs.len(), 3);
-        assert!(l.window_inputs[2].b <= l.slots[0].t);
-
-        // Defaults come from the snapshot (ms -> seconds text).
-        assert_eq!(e.windows[0].text(), "0.3");
-        assert_eq!(e.windows[1].text(), "0.3");
-        assert_eq!(e.windows[2].text(), "1");
-
-        // Editing the first row replaces its text on the first keystroke.
-        e.activate_window(0);
-        for ch in "0.45".chars() {
-            e.push_window_char(ch);
-        }
-        assert_eq!(e.windows[0].text(), "0.45");
-        assert!(e.is_dirty());
-        let windows = e.window_save_ms().unwrap();
-        assert_eq!(windows.pair_ms, 450);
-        assert_eq!(windows.stage_ms, 300);
-        assert_eq!(windows.tail_ms, 1000);
-
-        // Focusing the lock row drops the window focus and vice versa.
-        e.activate_tool_lock();
-        assert!(e.active_window().is_none());
-        e.activate_window(2);
-        assert!(!e.tool_lock_is_active());
-        assert_eq!(e.active_window(), Some(2));
-    }
-
-    #[test]
-    fn profile_section_sits_between_slots_and_the_key_grid() {
-        let e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        let l = layout(&e, 800, 900);
-        assert!(l.slots[0].b <= l.profile_title.t);
-        assert!(l.profile_name_input.b <= l.grid[0].rect.t);
-        assert!(l.profile_delete.b <= l.grid[0].rect.t);
-        assert!(l.profile_apply.r <= l.panel.r);
     }
 
     #[test]
@@ -1815,7 +1248,6 @@ mod tests {
         e.snapshot.entries.push(BindingEntry {
             uid: 5200,
             keys: vec![KeyToken::Block, KeyToken::Attack],
-            source: BindingSource::Json,
         });
         e.click_slot(0);
         e.click_key(KeyToken::Block);
@@ -1860,18 +1292,6 @@ mod tests {
     }
 
     #[test]
-    fn close_prompt_has_yes_no_cancel_actions() {
-        let mut e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        e.click_slot(0);
-        e.request_close();
-        let modal = e.modal.as_ref().unwrap();
-        assert_eq!(modal.buttons.len(), 3);
-        assert!(matches!(modal.buttons[0].action, ModalAction::SaveAndClose));
-        assert!(matches!(modal.buttons[1].action, ModalAction::DiscardAndClose));
-        assert!(matches!(modal.buttons[2].action, ModalAction::Dismiss));
-    }
-
-    #[test]
     fn delete_prompt_has_confirm_and_cancel_actions() {
         let mut e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
         e.request_delete_scheme();
@@ -1899,67 +1319,5 @@ mod tests {
         let mut e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
         e.click_slot(1);
         assert!(!e.complete());
-    }
-
-    #[test]
-    fn new_action_keys_are_enabled_in_grid() {
-        let e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        let items = grid_items(&e);
-        for token in [KeyToken::Jump, KeyToken::Sprint, KeyToken::Crouch] {
-            let item = items.iter().find(|(_, t, _)| *t == Some(token)).unwrap();
-            assert!(!item.2, "{} should be enabled", token.label());
-        }
-        assert!(
-            !items
-                .iter()
-                .any(|(_, _, disabled)| *disabled && items.iter().any(|(label, _, _)| label.contains("暂不支持")))
-        );
-    }
-
-    #[test]
-    fn reset_modal_requires_confirmation_and_mentions_slot_removal() {
-        let mut e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        e.request_reset();
-        let modal = e.modal.as_ref().unwrap();
-        assert!(modal.message.contains("若要更换键位"));
-        assert_eq!(modal.buttons[0].label, "确认重置");
-        assert_eq!(modal.buttons[1].label, "取消");
-        assert!(matches!(modal.buttons[0].action, ModalAction::ResetAndClose));
-    }
-
-    #[test]
-    fn bottom_buttons_are_three_non_overlapping_rects() {
-        let e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        let l = layout(&e, 760, 760);
-        assert!(l.save.r <= l.reset.l);
-        assert!(l.reset.r <= l.cancel.l);
-        assert_eq!(l.save.t, l.reset.t);
-        assert_eq!(l.reset.t, l.cancel.t);
-    }
-
-    #[test]
-    fn schemes_use_two_columns_and_wrap_to_new_rows() {
-        let e = editor_multi(
-            7100,
-            vec![
-                vec![KeyToken::Interact, KeyToken::Attack],
-                vec![KeyToken::Block, KeyToken::Attack],
-                vec![KeyToken::Jump, KeyToken::Attack],
-            ],
-        );
-        let l = layout(&e, 760, 760);
-        assert_eq!(l.scheme_buttons.len(), 3);
-        assert_eq!(l.scheme_buttons[0].t, l.scheme_buttons[1].t);
-        assert!(l.scheme_buttons[0].r <= l.scheme_buttons[1].l);
-        assert!(l.scheme_buttons[2].t > l.scheme_buttons[0].t);
-        assert!(l.scheme_buttons[2].b <= l.add_scheme.t);
-    }
-
-    #[test]
-    fn scheme_actions_are_above_first_and_second_key_slots() {
-        let e = editor(7100, vec![KeyToken::Interact, KeyToken::Attack]);
-        let l = layout(&e, 760, 760);
-        assert!(l.add_scheme.b <= l.slots[0].t);
-        assert!(l.delete_scheme.b <= l.slots[0].t);
     }
 }

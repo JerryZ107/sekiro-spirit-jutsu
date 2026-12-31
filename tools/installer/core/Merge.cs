@@ -77,9 +77,9 @@ partial class Setup
         string stage = Path.Combine(work, "stage"), tree = Path.Combine(work, "tree");
         Directory.CreateDirectory(stage);
         List<string> resources = [.. Actions];
-        string atlasFlag = mods + "/bi_tab_atlas.enable";
+        string atlasFlag = mods + "/disable_bi_tab_atlas.enable";
         watch.Add(atlasFlag);
-        bool moveTabs = Observe(atlasFlag) != "-";
+        bool moveTabs = Observe(atlasFlag) == "-";
         foreach (string r in Resources)
         {
             var n = mods + "/" + r;

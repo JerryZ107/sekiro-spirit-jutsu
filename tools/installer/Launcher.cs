@@ -12,6 +12,7 @@ using Microsoft.Win32;
 
 class Launcher {
     const string ChangesZh =
+        "【持有物品】\n默认修正高清菜单中消耗品、贵重物品和素材图标向上错位的问题。\n\n" +
         "【Mod 管理】\n可检测和分别卸载多个目录。只有已启用的目录会自动合并资源，最后一个实例移除时才清理共享组件。\n\n" +
         "【搓招设置】\n流派招式和义手忍具可通过详情页新增的第三格设置搓招键位。\n\n" +
         "【解锁条件】\n" +
@@ -28,6 +29,8 @@ class Launcher {
         "多周目推荐：复兴 Mod + 剑术大师 Mod";
 
     const string ChangesEn =
+        "Inventory\nCorrects the vertical offset of the Quick Items, Key Items and Materials icons in the high-resolution menu. Enabled by default.\n\n" +
+        "Mod management\nManage multiple folders independently. Only enabled folders receive automatic merges. Shared components are removed with the last installation.\n\n" +
         "Combo inputs\nUse the new third slot on the details page for a Combat Art or Prosthetic Tool to set its input sequence.\n\n" +
         "Unlocks\n" +
         "• Paper Ward and Soul Reap are available from the start.\n" +
@@ -154,7 +157,15 @@ class Launcher {
         } finally { Directory.Delete(temp,true); }
     }
 
-    static string Status(string code) {
+    static string Status(string code, bool en) {
+        if (en) switch(code) {
+            case "on": return "Enabled";
+            case "new": return "Not installed";
+            case "off": return "Disabled";
+            case "missing": return "Missing (retained)";
+            case "changed": return "Files changed";
+            case "update": return "Update available";
+        }
         switch(code) {
             case "on": return "已启用";
             case "new": return "未安装";
@@ -167,6 +178,7 @@ class Launcher {
     }
 
     static async System.Threading.Tasks.Task Manage(Form owner,string folder,string lang,bool removing) {
+        bool en=lang=="en";
         for (;;) {
             string report=null;
             await System.Threading.Tasks.Task.Run(()=>Run("scan",folder,lang,"",text=>report=text));
@@ -176,21 +188,21 @@ class Launcher {
             string mode=null;
             string[] selected=null;
             using (var dialog=new Form {
-                Text=removing?"选择要卸载的魄术实例":"魄术  ·  Mod 管理",
+                Text=en?(removing?"Select installations to remove":"Spirit Jutsu · Manage Mods"):(removing?"选择要卸载的魄术实例":"魄术  ·  Mod 管理"),
                 ClientSize=new System.Drawing.Size(700,405),StartPosition=FormStartPosition.CenterParent,
                 MaximizeBox=false,MinimizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog
             }) {
                 var list=new ListView {View=View.Details,Left=18,Top=68,Width=664,Height=224,
                     CheckBoxes=true,FullRowSelect=true,HideSelection=false,HeaderStyle=ColumnHeaderStyle.Nonclickable};
-                list.Columns.Add("文件夹",250);
-                list.Columns.Add("魄术状态",145);
-                list.Columns.Add("资源构建",128);
-                list.Columns.Add("安装次数",102);
+                list.Columns.Add(en?"Folder":"文件夹",250);
+                list.Columns.Add(en?"Status":"魄术状态",145);
+                list.Columns.Add(en?"Build":"资源构建",128);
+                list.Columns.Add(en?"Installs":"安装次数",102);
                 foreach (string line in lines.Where(l=>l.StartsWith("row|"))) {
                     var row=line.Split('|');
                     var item=list.Items.Add(row[1]);
                     item.Tag=row[2];
-                    item.SubItems.Add(Status(row[2]));
+                    item.SubItems.Add(Status(row[2],en));
                     item.SubItems.Add(row[3]);
                     item.SubItems.Add(row[4]);
                     if (String.Equals(row[1],header[1],StringComparison.OrdinalIgnoreCase))
@@ -198,26 +210,27 @@ class Launcher {
                     if (removing && count==1 && row[2]!="new" && row[2]!="missing") item.Checked=true;
                 }
                 dialog.Controls.Add(list);
-                var all=new CheckBox {Text="全选已安装",Left=550,Top=302,Width=132,Height=25};
+                var all=new CheckBox {Text=en?"All installed":"全选已安装",Left=550,Top=302,Width=132,Height=25};
                 all.CheckedChanged+=delegate {
                     foreach (ListViewItem row in list.Items)
                         row.Checked=all.Checked && (string)row.Tag!="new" && (string)row.Tag!="missing";
                 };
                 dialog.Controls.Add(all);
                 dialog.Controls.Add(new Label {Left=18,Top=13,Width=662,Height=48,UseMnemonic=false,
-                    Text="当前目录  "+header[1]+"     ·     已记录 "+count+" 个实例（含禁用、失联）     ·     升级后累计安装 / 更新 "+header[2]+" 次\n\n仅已启用的目录会自动合并。禁用会还原资源并保留身份，重新安装可启用。"});
+                    Text=en?"Active folder  "+header[1]+"   ·   Installations  "+count+"   ·   Installs and updates  "+header[2]+"\nOnly enabled folders merge automatically. Reinstall to enable a disabled folder.":
+                    "当前目录  "+header[1]+"     ·     已记录 "+count+" 个实例（含禁用、失联）     ·     升级后累计安装 / 更新 "+header[2]+" 次\n\n仅已启用的目录会自动合并。禁用会还原资源并保留身份，重新安装可启用。"});
                 dialog.Controls.Add(new Label {Left=18,Top=303,Width=518,Height=36,
-                    Text="勾选后操作。失联时请先找回原目录，确认已永久删除后才可清除失联记录。"});
+                    Text=en?"Select folders first. Forget missing folders only if permanently deleted.":"勾选后操作。失联时请先找回原目录，确认已永久删除后才可清除失联记录。"});
                 Action<string,string,int,int> button=(label,action,left,width)=>{
                     var b=new Button {Text=label,Left=left,Top=348,Width=width,Height=36};
                     b.Click+=delegate {
                         var rows=list.CheckedItems.Cast<ListViewItem>().ToArray();
                         if (action=="scan") { mode=action; dialog.Close(); return; }
-                        if (rows.Length==0) { MessageBox.Show(dialog,"请先勾选文件夹。"); return; }
+                        if (rows.Length==0) { MessageBox.Show(dialog,en?"Select a folder first.":"请先勾选文件夹。"); return; }
                         if (action=="install" && rows.Any(x=>(string)x.Tag=="missing") ||
                             action=="forget" && rows.Any(x=>(string)x.Tag!="missing") ||
                             (action=="disable" || action=="uninstall") && rows.Any(x=>(string)x.Tag=="missing" || (string)x.Tag=="new")) {
-                            MessageBox.Show(dialog,"所选目录状态不适用，请检查选择。"); return;
+                            MessageBox.Show(dialog,en?"This action is unavailable for the selected folders.":"所选目录状态不适用，请检查选择。"); return;
                         }
                         selected=rows.Select(x=>x.Text).ToArray();
                         string hint=action=="install"?"逐个安装或修复并启用所选目录，更新共享组件。":
@@ -225,6 +238,10 @@ class Launcher {
                             (action=="forget"?"失联目录中的资源无法还原。仅在原目录已永久删除时继续。\n":"仅移除所选目录中的魄术改动，之后不会自动重装。\n")+
                             (count==rows.Length?"这是最后一批实例，将清理共享组件并恢复原文件。":
                             "保留共享组件，剩余 "+(count-rows.Length)+" 个实例。旧版首次迁移将更新启动组件。");
+                        if (en) hint=action=="install"?"Install or repair and enable these folders. Shared components will be updated.":
+                            action=="disable"?"Restore files and keep installation records and shared components.":
+                            (action=="forget"?"Missing files cannot be restored. Continue only if permanently deleted.\n":"Remove Spirit Jutsu from the selected folders. They will stay uninstalled.\n")+
+                            (count==rows.Length?"This also removes shared components and restores original files.":"Shared components will be kept.");
                         if (MessageBox.Show(dialog,String.Join("\n",selected)+"\n\n"+hint,label,
                             MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
                         mode=action;
@@ -232,11 +249,11 @@ class Launcher {
                     };
                     dialog.Controls.Add(b);
                 };
-                button("重新检测","scan",18,90);
-                button("安装 / 更新 / 修复","install",116,153);
-                button("禁用","disable",277,85);
-                button("清除失联记录","forget",370,136);
-                button("卸载所选","uninstall",514,168);
+                button(en?"Rescan":"重新检测","scan",18,90);
+                button(en?"Install / Repair":"安装 / 更新 / 修复","install",116,153);
+                button(en?"Disable":"禁用","disable",277,85);
+                button(en?"Forget missing":"清除失联记录","forget",370,136);
+                button(en?"Uninstall selected":"卸载所选","uninstall",514,168);
                 dialog.ShowDialog(owner);
             }
             if (mode==null) return;
@@ -250,7 +267,7 @@ class Launcher {
                     }
                 } else Run(mode,folder,lang,String.Join("|",selected),null,header[5]);
             });
-            MessageBox.Show("操作完成\n"+String.Join("\n",selected));
+            MessageBox.Show((en?"Done\n":"操作完成\n")+String.Join("\n",selected));
             return;
         }
     }
@@ -310,6 +327,7 @@ class Launcher {
         var progress = new ProgressBar {Left=22,Top=188,Width=573,Height=5,Style=ProgressBarStyle.Marquee,Visible=false};
         var install=new Button {Text="安装 / 更新   Install",Left=258,Top=147,Width=160,Height=37};
         var manage=new Button {Text="Mod 检测 / 管理",Left=22,Top=147,Width=170,Height=37};
+        lang.SelectedIndexChanged+=delegate { manage.Text=lang.SelectedIndex==1?"Manage Mods":"Mod 检测 / 管理"; };
         var uninstall=new Button {Text="卸载   Uninstall",Left=430,Top=147,Width=165,Height=37};
         var status=new Label {Text="请先退出游戏 / Close Sekiro",Left=22,Top=123,Width=232};
         EventHandler apply=async (sender,e)=>{
@@ -323,7 +341,7 @@ class Launcher {
                     await Manage(form,folder,code,sender==uninstall);
                 } else {
                     await System.Threading.Tasks.Task.Run(()=>Run("install",folder,code));
-                    MessageBox.Show("当前目录安装完成\n"+folder+
+                    MessageBox.Show(code=="en"?"Installed in the active folder\n"+folder+"\n\nThe game switches windows once during loading and then returns.":"当前目录安装完成\n"+folder+
                         "\n\n为获得最佳屏幕体验，魄术会在加载时切换一次窗口，随后切回游戏界面。");
                 }
             } catch(Exception ex) { MessageBox.Show(ex.Message,"操作停止 / Stopped"); }

@@ -105,13 +105,11 @@ pub fn validate_scheme_set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::BindingSource;
 
     fn entry(uid: u32, keys: Vec<KeyToken>) -> BindingEntry {
         BindingEntry {
             uid,
             keys,
-            source: BindingSource::Json,
         }
     }
 

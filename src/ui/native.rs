@@ -210,7 +210,7 @@ struct Row {
     generation: u64,
 }
 fn current(picker: Option<usize>) -> Option<Row> {
-    if !menu_probe::menu_open_cached() || super::overlay_open() {
+    if !menu_probe::menu_open_cached() {
         return None;
     }
     let d = match picker {
@@ -263,6 +263,7 @@ fn sync_tab(d: &game_menu::Detail) {
     *last = Some(key);
 }
 fn refresh(this: usize, picker: bool) {
+    super::window::install();
     let Ok(mut slot) = SESSION.try_lock() else { return };
     if !menu_probe::menu_open_cached() {
         *slot = None;
@@ -281,7 +282,13 @@ fn refresh(this: usize, picker: bool) {
     }
     let skill = detail.as_ref().and_then(|d| {
         let pages = d.skill_pages?;
-        Some((menu_probe::menu_close_generation(), d.indices.0, d.indices.1, pages, d.index))
+        Some((
+            menu_probe::menu_close_generation(),
+            d.indices.0,
+            d.indices.1,
+            pages,
+            d.index,
+        ))
     });
     if LAST_SKILL.replace(skill) != skill {
         log::info!("skill-page: (generation, category, row, effective, index) = {skill:?}");
@@ -310,7 +317,7 @@ fn refresh(this: usize, picker: bool) {
         return;
     }
     if slot.as_ref().is_none_or(|s| s.row != row) {
-        let cfg_path = super::lock_state().cfg_path.clone();
+        let cfg_path = super::CFG_PATH.get().expect("native editor initialized").clone();
         let opened = if picker {
             super::BindingSnapshot::load(&cfg_path).map(|snapshot| {
                 let mut editor = Editor::new(row.indices.1, snapshot)?;
@@ -319,7 +326,7 @@ fn refresh(this: usize, picker: bool) {
                 Some(editor)
             })
         } else {
-            super::open_editor(&cfg_path, None)
+            super::open_editor(&cfg_path)
         };
         let editor = match opened {
             Ok(editor) => editor,
@@ -329,17 +336,7 @@ fn refresh(this: usize, picker: bool) {
             }
         };
         log::info!("skill-page: row={row:?} uid={:?}", editor.as_ref().map(|e| e.uid));
-        let ui = UiState {
-            editor,
-            cfg_path,
-            game_hwnd: 0,
-            client_width: 0,
-            client_height: 0,
-            frame_width: 0,
-            frame_height: 0,
-            cursor_x: 0.,
-            cursor_y: 0.,
-        };
+        let ui = UiState { editor, cfg_path };
         *slot = Some(Session {
             row,
             ui,

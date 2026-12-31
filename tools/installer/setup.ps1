@@ -65,7 +65,7 @@ function InstallFile($name,$source) {
     if (!$changes.Contains($name)) { return }
     $prior=$state.files[$name]
     $old=Observe $name
-    if (!$prior -or $old -ne $prior.hash) {
+    if (!$prior -or ($old -ne '-' -and $old -ne $prior.hash)) {
         $prior=@{original=$old; before=$(if ($old -ne '-') { "$batch/$name" })}
     }
     $prior.hash=$changes[$name].hash
@@ -114,7 +114,7 @@ function Publish {
         }
         if ($observed[$name] -ne '-') {
             # Keep resource inputs. Metadata and uninstall backups are transactional.
-            $backup=if ($mode -ne 'uninstall' -and $state.batches[$batch] -and $state.batches[$batch][$name]) {
+            $backup=if ($state.batches[$batch] -and $state.batches[$batch][$name]) {
                 LocalPath "$batch/$name"
             } else { "$work/rollback/$name" }
             $changes[$name].rollback=$backup
@@ -136,27 +136,39 @@ function Publish {
             $done.Add($name)
         }
     } catch {
+        $failure="写入失败 / Publish failed: $dest — $($_.Exception.Message)"
         $done.Reverse()
         foreach ($name in $done) {
             $dest=LocalPath $name
             if ($observed[$name] -eq '-') { [IO.File]::Delete($dest) }
             else { CopyFile $changes[$name].rollback $dest }
         }
-        throw
+        throw $failure
     }
     Prune ($temporary | Where-Object { $_ -ne 'BI-backups' })
-    if ($mode -eq 'uninstall') { Prune $state.directories.Keys }
+    if ($finalRemoval) { Prune $state.directories.Keys } elseif ($prunable) { Prune $prunable }
 }
 . "$work/loader.ps1"
+. "$work/instances.ps1"
 
 # Exact hashes of the preceding local BI release.
 $legacy=@{
     'dinput8.dll'='591212295589D1EBEFB2B13F2B6A6D97F1D0DD36FC501CBC1328F50E71355B90'
     'version.dll'='695D8F94FF4458A15202CC7FDFB474DCF1840CAF3099CC877FF9604E4EA04529'
 }
-function Merge {
+function RunMerger($tool, [string[]]$arguments) {
+    # Keep the helper's actual file and reason. Its progress belongs in the log.
+    $lines=& "$work/$tool" @arguments 2>&1
+    $code=$LASTEXITCODE
+    $lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | Write-Output
+    if ($code) {
+        $details=($lines | Where-Object { $_ -is [Management.Automation.ErrorRecord] }) -join [Environment]::NewLine
+        if (!$details) { $details="$tool 异常退出，退出码 $code" }
+        throw "资源合并失败（$mods） / Merge failed: $details"
+    }
+}
+function Merge($mods) {
     $settings=Prepare-Ini
-    $mods=$settings.mods
     $script:activeMods=$mods
     Prepare-Loader $settings.chain
     $stage="$work/stage"
@@ -187,7 +199,7 @@ function Merge {
     else {
         $text=[IO.File]::ReadAllText("$game/$cfg",[Text.UTF8Encoding]::new($false,$true))
         $matchesBefore=[regex]::Matches($text,$languageLine)
-        if ($matchesBefore.Count -gt 1) { throw '配置文件中存在多个界面语言设置' }
+        if ($matchesBefore.Count -gt 1) { throw "$($cfg): 配置文件中存在多个界面语言设置" }
         if ($matchesBefore.Count) { $text=$text -replace $languageLine,('$1'+$lang) }
         else { $text="# ui language: "+$lang+[Environment]::NewLine+$text }
         $current=[regex]::Match($text,$languageLine).Value
@@ -209,7 +221,7 @@ function Merge {
         $watch[$name]=$true
         $hash=Observe $name
         $prior=$state.files[$name]
-        $source=if ($prior -and $hash -eq $prior.hash) { BackupSource $prior }
+        $source=if ($prior -and $hash -in '-',$prior.hash) { BackupSource $prior }
             elseif ($hash -ne '-') { LocalPath $name }
         # AshinaStep reads actions directly from the active mod folder.
         if ($rel -in $actions) { $resources+=$rel; continue }
@@ -231,31 +243,42 @@ function Merge {
         $watch[$name]=$true
         Observe $name | Out-Null
     }
-    & "$work/AshinaStep.exe" --prepare $game $stage (LocalPath $mods)
-    if ($LASTEXITCODE) { throw '动作资源冲突 / AshinaStep merge failed' }
+    RunMerger 'AshinaStep.exe' @('--prepare',$game,$stage,(LocalPath $mods))
     if ([IO.File]::ReadAllText("$stage/target.txt") -ne (LocalPath $mods)) { throw 'Mod directory changed' }
     foreach ($rel in $actions) {
         if (Test-Path -LiteralPath "$stage/pending/$rel") { CopyFile "$stage/pending/$rel" "$tree/$rel" }
         else { CopyFile (LocalPath "$mods/$rel") "$tree/$rel" }
     }
-    & "$work/bi-stage.exe" $tree
-    if ($LASTEXITCODE) { throw '菜单或垫步脚本冲突 / Menu or HKS conflict' }
-    & "$work/build_native_skills.ps1" -Mods $tree -Game $game -OutputDir "$work/native" -LibraryDir $work -Defs $work -Mapping $map -EventDir $eventPath
+    RunMerger 'bi-stage.exe' @($tree)
+    try {
+        & "$work/build_native_skills.ps1" -Mods $tree -Game $game -OutputDir "$work/native" -LibraryDir $work -Defs $work -Mapping $map -EventDir $eventPath
+    } catch { throw "技能资源合并失败（$mods）: $($_.Exception.Message)" }
     foreach ($rel in $native) {
         if (Test-Path -LiteralPath "$work/native/$rel") { CopyFile "$work/native/$rel" "$tree/$rel" }
     }
     $env:PAPERDOLL_GAME_DIR=$game
-    & "$work/patch_paper_params.ps1" -Auto -Apply -Lang $lang -ParamFile "$tree/$param" -CfgFile $conf
+    try {
+        & "$work/patch_paper_params.ps1" -Auto -Apply -Lang $lang -ParamFile "$tree/$param" -CfgFile $conf
+    } catch { throw "$mods/$param ($cfg): $($_.Exception.Message)" }
     foreach ($rel in $resources) { InstallFile "$mods/$rel" "$tree/$rel" }
     $state.maps[$mods]=Get-Content -LiteralPath $map -Raw | ConvertFrom-Json -AsHashtable
     [IO.File]::WriteAllText("$work/ids.txt",($state.maps[$mods].display -join ' '))
-    InstallFile 'BI-data/ids.txt' "$work/ids.txt"
+    if ($mods -eq $active -or (Observe 'BI-data/ids.txt') -eq '-') {
+        InstallFile 'BI-data/ids.txt' "$work/ids.txt"
+    }
+    if (!$state.instances[$mods]) { $state.instances[$mods]=New-Instance }
+    $instance=$state.instances[$mods]
+    $instance.enabled=$true
+    $instance.build=$buildId
+    if ($mode -eq 'install') {
+        $state.installCount++
+        $instance.installs++
+    }
     $state.lang=$lang
-    if ($migrate) { Queue $legacyState $null }
-    $state.watchFile=$watchName
     RecordChanges
-    $state | ConvertTo-Json -Depth 10 -Compress | Set-Content -LiteralPath "$work/state.json"
-    Queue $stateName "$work/state.json"
+    Save-Instances
+    if ($mods -ne $active) { return }
+    $watch["$mods/$marker"]=$true
     $watch[$stateName]=$true
     $lines=foreach ($name in ($watch.Keys | Sort-Object)) {
         $hash=if ($changes.Contains($name)) { $changes[$name].hash } else { Observe $name }
@@ -316,13 +339,13 @@ function Uninstall {
 }
 
 try {
-    if ($mode -notin 'install','startup','uninstall' -or $lang -notin 'zh','en' -or ![IO.File]::Exists("$game/sekiro.exe")) {
+    if ($mode -notin 'install','startup','uninstall','scan','disable','forget' -or $lang -notin 'zh','en' -or ![IO.File]::Exists("$game/sekiro.exe")) {
         throw 'Invalid installer arguments'
     }
     $installed=(Observe $stateName) -ne '-'
-    if (!$installed -and $mode -eq 'uninstall') { throw 'mod安装日志不存在，卸载失败' }
     CheckGame
-    $migrate=!$installed -and $mode -eq 'install' -and (Observe $legacyState) -ne '-'
+    $migrate=!$installed -and (Observe $legacyState) -ne '-'
+    if (!$installed -and !$migrate -and $mode -notin 'install','scan') { throw 'mod安装日志不存在，卸载失败' }
     if (!$installed -and !$migrate -and ((Observe 'BI-data/ids.txt') -ne '-' -or (Observe $watchName) -ne '-')) {
         throw '安装记录不完整 / Incomplete installation record'
     }
@@ -331,19 +354,27 @@ try {
         Get-Content -LiteralPath "$game/$inputName" -Raw | ConvertFrom-Json -AsHashtable
     } else { [ordered]@{version=1; files=[ordered]@{}; maps=[ordered]@{}} }
     if (!$installed) {
-        if ($state.version -ne 1) { throw 'Unsupported installer state' }
+        if ($state.version -ne 1) { throw 'mod安装日志不存在，卸载失败 / Unsupported installer state' }
         $state.version=2
         $state.batches=[ordered]@{}
         $state.directories=[ordered]@{}
         if (![IO.Directory]::Exists((LocalPath 'BI-backups'))) { $state.directories['BI-backups']=$true }
     }
-    if ($state.version -ne 2 -or ($installed -and ($state.watchFile -ne $watchName -or $state.lang -notin 'zh','en' -or !$state.files.Count -or !$state.maps.Count -or !$state.batches.Count)) -or
+    if ($state.version -notin 2,3 -or ($installed -and ($state.watchFile -ne $watchName -or $state.lang -notin 'zh','en' -or !$state.files.Count -or !$state.maps.Count -or !$state.batches.Count)) -or
         $state.files -isnot [Collections.IDictionary] -or $state.maps -isnot [Collections.IDictionary] -or
         $state.batches -isnot [Collections.IDictionary] -or $state.directories -isnot [Collections.IDictionary]) { throw '安装日志损坏' }
     $allowed=$rootFiles.Clone()
     foreach ($dir in $state.maps.Keys) {
         LocalPath $dir | Out-Null
         foreach ($rel in ($actions+$native+$menus)) { $allowed+="$dir/$rel" }
+    }
+    $historical=@()
+    if ($state.version -eq 3) {
+        if ($state.instances -isnot [Collections.IDictionary] -or $state.instances.Count -ne $state.maps.Count) { throw '实例日志损坏' }
+        foreach ($dir in $state.archive) {
+            Check-Directory $dir
+            foreach ($rel in $resourcesList) { $historical+="$dir/$rel" }
+        }
     }
     $parents=@('BI-backups') + @(foreach ($name in $allowed) { Parents $name })
     foreach ($dir in $state.directories.Keys) {
@@ -357,20 +388,27 @@ try {
             $entry=$state.batches[$id][$name]
             if ($entry.original -notmatch '^(-|[a-f0-9]{64})$' -or $entry.hash -notmatch '^(-|[a-f0-9]{64})$') { throw '安装日志损坏' }
             $latest[$name]=$entry.hash
-            if ($name -ne $legacyState -and $name -notin $allowed -and $name -notmatch '^dinput8_other(?:_\d+)?\.dll$') { throw "Invalid journal path: $name" }
+            if ($name -ne $legacyState -and $name -notin $historical -and $name -notin $allowed -and $name -notmatch '^dinput8_other(?:_\d+)?\.dll$') { throw "Invalid journal path: $name" }
         }
     }
     foreach ($name in $latest.Keys) {
+        if ($state.version -eq 3 -and $name -in $historical) { continue }
         if ($latest[$name] -ne '-' -and $state.files[$name].hash -ne $latest[$name]) { throw "安装日志不完整: $name" }
     }
     foreach ($name in $state.files.Keys) {
         $record=$state.files[$name]
+        $inputPath=$name
+        if ($state.version -eq 3 -and $record.before -and $name -notin $rootFiles) {
+            $inputPath=($record.before -split '/',3)[2]
+            if ($inputPath -ne $name -and ($inputPath -notin $historical -or
+                !($resourcesList | Where-Object { $name.EndsWith("/$_") -and $inputPath.EndsWith("/$_") }))) { throw "Invalid original path: $name" }
+        }
         if ($record.hash -notmatch '^[a-f0-9]{64}$' -or
             ($record.original -eq '-' -and $record.before) -or
-            ($record.original -ne '-' -and ($record.original -notmatch '^[a-f0-9]{64}$' -or $record.before -notmatch ('^BI-backups/[a-f0-9]{32}/'+[regex]::Escape($name)+'$')))) { throw "Invalid record: $name" }
+            ($record.original -ne '-' -and ($record.original -notmatch '^[a-f0-9]{64}$' -or $record.before -notmatch ('^BI-backups/[a-f0-9]{32}/'+[regex]::Escape($inputPath)+'$')))) { throw "Invalid record: $name" }
         if ($installed -and $record.before) {
             $id=$record.before.Split('/')[0..1] -join '/'
-            if (!$state.batches[$id] -or $state.batches[$id][$name].original -ne $record.original) { throw "安装日志缺少备份记录: $name" }
+            if (!$state.batches[$id] -or $state.batches[$id][$inputPath].original -ne $record.original) { throw "安装日志缺少备份记录: $name" }
         }
         if ($migrate -and $record.before) {
             $id=($record.before.Split('/')[0..1] -join '/')
@@ -383,7 +421,24 @@ try {
         if (!$installed) { throw 'Missing installation record' }
         $lang=$state.lang
     }
-    if ($mode -eq 'uninstall') { Uninstall } else { Merge }
+    $active=Get-ActiveDirectory
+    foreach ($known in $state.maps.Keys) { if ($known -eq $active) { $active=$known; break } }
+    $upgrade=$state.version -lt 3
+    Find-Instances
+    if ($mode -eq 'scan') { Show-Instances; exit 0 }
+    $targets=@($env:BI_TARGETS -split '\|' | Where-Object { $_ })
+    if ($mode -eq 'startup') {
+        if (!$present[$active] -or !$state.instances[$active].enabled) { exit 13 }
+        $targets=@($active)
+    } elseif ($mode -eq 'install' -and !$targets.Count) { $targets=@($active) }
+    if ($mode -in 'install','startup') {
+        if ($targets.Count -ne 1 -or !$candidates.Contains($targets[0])) { throw '请选择一个有效的 Mod 文件夹' }
+        $dest=$candidates[$targets[0]]
+        if ($state.instances[$dest] -and !$present[$dest]) { throw "原实例缺失，请先找回目录或清除失联记录：$dest" }
+        Merge $dest
+    } else {
+        Remove-Instances
+    }
     Publish
     if ($mode -eq 'startup' -and $changes.Count) {
         if ($changes.Contains($iniName) -or ($changes.Keys -like 'dinput8*.dll')) { exit 11 }

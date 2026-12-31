@@ -177,10 +177,7 @@ fn patch(file: &[u8], enable: bool, version: u8) -> Result<Vec<u8>> {
         let art = named(&children(window)?, "ItemText_Skill")?;
         let tool = named(&children(window)?, "ItemText")?;
         let inventory = named(&children(inv)?, "ItemText")?;
-        ensure!(
-            id(art) == id(link) && id(tool) == id(inventory),
-            "divergent equipment detail links"
-        );
+        ensure!(id(art) == id(link), "divergent equipment detail links");
         let start = offset(file, window.raw);
         ensure!(start < at && start < offset(file, inv.raw), "unexpected window order");
         Ok((start, art, tool, inventory))
@@ -197,7 +194,7 @@ fn patch(file: &[u8], enable: bool, version: u8) -> Result<Vec<u8>> {
         let (prior, old) = label.split_once('_').context("invalid BI version")?;
         let prior = prior.parse::<u8>()?;
         ensure!(
-            if picker { matches!(prior, 8 | 9) } else { matches!(prior, 1..=7) },
+            if picker { matches!(prior, 8 | 9) } else { matches!(prior, 1..=7 | 10) },
             "unsupported BI version"
         );
         let (old, common) = old.split_once('_').unwrap_or((old, ""));
@@ -209,6 +206,7 @@ fn patch(file: &[u8], enable: bool, version: u8) -> Result<Vec<u8>> {
         let stop = if prior >= 7 {
             let (start, art, tool, inv) = shared()?;
             let common = common.parse::<u16>()?;
+            ensure!(id(inv) == if prior == 10 { common } else { id(tool) }, "changed inventory link");
             for (t, original) in [(art, old), (tool, common), (inv, common)] {
                 let p = offset(file, t.body) + 3;
                 clean[p..p + 2].copy_from_slice(&original.to_le_bytes());
@@ -238,6 +236,9 @@ fn patch(file: &[u8], enable: bool, version: u8) -> Result<Vec<u8>> {
         "unexpected sprite order or ID limit"
     );
     let links = if version >= 7 { Some(shared()?) } else { None };
+    if let Some((_, _, tool, inv)) = links {
+        ensure!(id(tool) == id(inv), "divergent inventory detail links");
+    }
     let at = links.map_or(at, |l| l.0);
     // Preserve historical IDs for round-trip checks. New pages can wrap
     // into holes when another mod defines high-numbered characters.
@@ -408,7 +409,10 @@ fn patch(file: &[u8], enable: bool, version: u8) -> Result<Vec<u8>> {
             }
         }
         emit(&mut extra, SPRITE, &body);
-        for (t, target) in [(art, new_detail), (tool, common_detail), (inv, common_detail)] {
+        // Only the temporary v10 build left inventory on the original paper.
+        // Reproduce it exactly to validate migration before restoring the editor.
+        let inventory_detail = if version == 10 { id(inv) } else { common_detail };
+        for (t, target) in [(art, new_detail), (tool, common_detail), (inv, inventory_detail)] {
             let p = offset(file, t.body) + 3;
             out[p..p + 2].copy_from_slice(&target.to_le_bytes());
         }
@@ -812,10 +816,37 @@ fn scaled(out: &mut Vec<u8>, depth: u16, id: u16, x: i32, y: i32, sx: (i32, i32)
 mod tests {
     use super::*;
 
+    fn inventory_state(file: &[u8]) -> Result<&[u8]> {
+        let start = 12 + (5 + 4 * (file[8] >> 3) as usize).div_ceil(8);
+        let list = tags(&file[start..])?;
+        let inv = id(named(&list, "State_1")?);
+        Ok(list
+            .iter()
+            .find(|t| t.kind == SPRITE && word(t.body) == inv)
+            .context("missing inventory")?
+            .raw)
+    }
+
+    #[test]
+    #[ignore = "set BI_MENU_INPUTS to a local main menu"]
+    fn inventory_survives_upgrade() -> Result<()> {
+        let file = std::fs::read(std::env::var_os("BI_MENU_INPUTS").context("missing fixture")?)?;
+        let clean = transform(&file, false)?;
+        let old = patch(&clean, true, 10)?;
+        let new = transform(&old, true)?;
+        assert!(inventory_state(&old)? == inventory_state(&clean)?);
+        assert!(inventory_state(&new)? != inventory_state(&clean)?);
+        assert!(new == transform(&clean, true)?);
+        assert!(new == transform(&new, true)?);
+        assert!(clean == transform(&new, false)?);
+        Ok(())
+    }
+
     #[test]
     #[ignore = "set BI_MENU_INPUTS to a local main menu"]
     fn occupied_last_character() -> Result<()> {
-        let mut file = std::fs::read(std::env::var_os("BI_MENU_INPUTS").context("missing fixture")?)?;
+        let input = std::fs::read(std::env::var_os("BI_MENU_INPUTS").context("missing fixture")?)?;
+        let mut file = transform(&input, false)?;
         let start = 12 + (5 + 4 * (file[8] >> 3) as usize).div_ceil(8);
         let mut extra = Vec::new();
         emit(&mut extra, SPRITE, &[255, 255, 1, 0, 64, 0, 0, 0]);

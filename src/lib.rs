@@ -514,24 +514,12 @@ fn modify(path: &Path) {
             log::warn!("emblem HUD: keeping vanilla behavior: {error:#}");
         }
 
-        let overlay_disabled = path
-            .parent()
-            .map(|dir| dir.join("disable_overlay.enable").is_file())
-            .unwrap_or(false);
-        if overlay_disabled {
-            init_step(9, "UI/overlay disabled by disable_overlay.enable");
-            load_console::print_line("  UI/Overlay disabled (ablation test: combat hooks only)");
-            log::warn!(
-                "ui: disabled by disable_overlay.enable; Present/ResizeBuffers/Present1/RawInput/cursor/WndProc hooks and CPU painter will not be installed"
-            );
-        } else {
-            init_step(9, "starting UI hooks");
-            if let Err(error) = ui::start(ui_cfg_path) {
-                log::error!("ui/input hook startup failed: {error:#}");
-                load_console::print_line(&format!(
-                    "  UI hook startup failed (combat features continue): {error:#}"
-                ));
-            }
+        init_step(9, "starting UI hooks");
+        if let Err(error) = ui::start(ui_cfg_path) {
+            log::error!("ui/input hook startup failed: {error:#}");
+            load_console::print_line(&format!(
+                "  UI hook startup failed (combat features continue): {error:#}"
+            ));
         }
         init_step(10, "enabling MinHook hooks");
         if let Err(error) = MinHook::enable_all_hooks() {
@@ -564,7 +552,7 @@ fn process_input(input_handler: *mut game::InputHandler, arg: usize) -> usize {
         input_handler.as_mut().expect("input_handler is null")
     };
 
-    if GAMEPLAY_LOGIC_ENABLED.load(Ordering::Acquire) && !crate::ui::overlay_open() {
+    if GAMEPLAY_LOGIC_ENABLED.load(Ordering::Acquire) {
         if let Some(state) = STATE.get() {
             // Safety: the guard prevents concurrent/re-entrant access. The UI and
             // background threads never read or mutate `Mod`.

@@ -183,17 +183,10 @@ pub fn category_for_uid(uid: u32) -> Option<BindingCategory> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingSource {
-    Json,
-    None,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingEntry {
     pub uid: u32,
     pub keys: Vec<KeyToken>,
-    pub source: BindingSource,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -717,7 +710,6 @@ impl BindingSnapshot {
                 entries.push(BindingEntry {
                     uid: *uid,
                     keys: keys.clone(),
-                    source: BindingSource::Json,
                 });
             }
         }
@@ -1088,7 +1080,6 @@ mod tests {
             entries: vec![BindingEntry {
                 uid: 7100,
                 keys: vec![KeyToken::Interact, KeyToken::Attack],
-                source: BindingSource::Json,
             }],
             names: HashMap::new(),
             tool_lock_ms: HashMap::new(),
@@ -1371,7 +1362,6 @@ mod tests {
         assert!(ui.disabled.contains(&7100));
         let snapshot = BindingSnapshot::from_config(Path::new("__missing_cfg__"), &config, &ui);
         assert!(snapshot.entries_for_uid(7100).is_empty());
-        assert_eq!(snapshot.entries_for_uid(5200)[0].source, BindingSource::Json);
     }
 
     #[test]
