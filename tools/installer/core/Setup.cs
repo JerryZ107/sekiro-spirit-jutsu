@@ -49,9 +49,10 @@ partial class Setup
         Focus = "auto_alt_tab.ps1", Self = "BI-Setup.exe", Param = "param/gameparam/gameparam.parambnd.dcx";
     static readonly string[] Roots = [Self, "version.dll", Proxy, Engine, Ini, Focus, Config, Ids],
         Actions = ["chr/c0000_a000_hi.anibnd.dcx", "chr/c0000.anibnd.dcx", "chr/c0000.behbnd.dcx", "action/script/c0000_transition.hks"],
+        TabAtlas = ["menu/hi/01_common.sblytbnd.dcx", "menu/hi/01_common.tpf.dcx"],
         Data = [Param,"event/common.emevd.dcx","msg/zhocn/item.msgbnd.dcx","msg/engus/item.msgbnd.dcx",
             "msg/zhotw/item.msgbnd.dcx","msg/thath/item.msgbnd.dcx","msg/jpnjp/item.msgbnd.dcx",
-            "menu/02_200_mainmenu.gfx","menu/02_202_equipweaponselect.gfx"],
+            "menu/02_200_mainmenu.gfx","menu/02_202_equipweaponselect.gfx", .. TabAtlas],
         Resources = [.. Actions, .. Data];
     static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
     static readonly JsonSerializerOptions Json = new() { IncludeFields = true, PropertyNameCaseInsensitive = true };
@@ -222,4 +223,3 @@ partial class Setup
         return 0;
     }
 }
-

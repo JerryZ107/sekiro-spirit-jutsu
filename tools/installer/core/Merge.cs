@@ -77,9 +77,13 @@ partial class Setup
         string stage = Path.Combine(work, "stage"), tree = Path.Combine(work, "tree");
         Directory.CreateDirectory(stage);
         List<string> resources = [.. Actions];
+        string atlasFlag = mods + "/bi_tab_atlas.enable";
+        watch.Add(atlasFlag);
+        bool moveTabs = Observe(atlasFlag) != "-";
         foreach (string r in Resources)
         {
             var n = mods + "/" + r;
+            if (TabAtlas.Contains(r) && !moveTabs && !state.files.ContainsKey(n)) continue;
             watch.Add(n);
             var h = Observe(n);
             var e = state.files.GetValueOrDefault(n);
@@ -117,6 +121,7 @@ partial class Setup
         if (Observe(noEditor) == "-") Tool(mods, "bi-stage.exe", tree);
         else Tool(mods, "bi-stage.exe", tree, "--no-editor");
         Environment.SetEnvironmentVariable("PATH", game + ";" + Environment.GetEnvironmentVariable("PATH"));
+        if (moveTabs) RelocateTabs(tree);
         var mapping = new Skills(tree, work).Apply(state.maps.GetValueOrDefault(mods), others);
         PatchPaper(Path.Combine(tree, Param), config);
         foreach (var r in resources) Install(mods + "/" + r, Path.Combine(tree, r));

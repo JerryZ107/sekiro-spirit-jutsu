@@ -25,3 +25,17 @@ pwsh -NoProfile -File tools/installer/test-upgrade.ps1 -Previous target/SpiritJu
 ```
 
 `test-instances.ps1` 默认模拟 V2 记录，也可通过 `-Previous` 指定真实 V2 安装器。`test-upgrade.ps1` 则要求真实 V3 安装器，比较资源哈希、实例身份、安装次数和纸人配置往返结果。
+
+## 持有物品分类图标偏移
+
+仅在出现图标向上错位、选中框位置正常时使用。退出游戏，在生效的 Mod 目录（默认 `mods`）创建空文件 `bi_tab_atlas.enable`，再启动游戏。移除此文件后下次启动会按原始输入重新合并。若提示重启，请重新启动游戏。
+
+此选项依赖游戏目录中已解包的 `menu/hi/01_common.sblytbnd.dcx` 和 `menu/hi/01_common.tpf.dcx`，也可使用其他 Mod 提供的兼容文件。安装包不附带这两份资源。仅支持已验证的高清布局，目标区域存在冲突时停止合并。编辑器无需关闭。
+
+该修复绕开采样偏移，尚未定位渲染异常的根因。仅复制消耗品、贵重物品和素材图标的 BC7 数据块并更新布局引用，保留原始像素、义手忍具图标与选中框。
+
+开发验证需要 Python、NumPy、Pillow 和 Soulstruct。在仓库根目录执行以下命令，两个路径依次指向合并前和合并后的高清菜单目录。可以在末尾追加原始异常截图路径估算偏差。
+
+```powershell
+python tools/verify_tab_atlas.py "$Game/menu/hi" "$Game/mods/menu/hi"
+```
