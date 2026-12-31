@@ -15,12 +15,10 @@ Assert-GameClosed
 if(!(Test-Path "$Game/BI-install.json")){throw 'Requires an existing installation'}
 Push-Location $root
 try {
-    cargo build --release --lib
-    if($LASTEXITCODE){throw 'Build failed'}
     # Startup reconciles the DLL with the embedded payload. Let the installer own both files and the journal.
     & "$PSScriptRoot/installer/build.ps1" -Game $Game -ReusePayload
     Invoke-StartupMerge "$root/dist/SpiritJutsu-Setup.exe"
-    $files=@{'BI-Setup.exe'='dist/SpiritJutsu-Setup.exe';'dinput8.dll'='target/release/sekiro_battle_instinct.dll'}
+    $files=@{'BI-Setup.exe'='dist/SpiritJutsu-Setup.exe';'dinput8.dll'='target/x86_64-pc-windows-msvc/release/sekiro_battle_instinct.dll'}
     Invoke-StartupMerge "$Game/BI-Setup.exe"
     $state=Get-Content "$Game/BI-install.json" -Raw | ConvertFrom-Json -AsHashtable
     foreach($name in $files.Keys){

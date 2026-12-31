@@ -239,12 +239,17 @@ static class AppendSteps
         foreach (string rel in new[] { High, Main, Behavior, Script }) {
             string file = Path.Combine(mods, rel);
             Console.Write($"{rel}: ");
-            Require(!Directory.Exists(file), "Expected a file, found a directory");
-            byte[] old = File.Exists(file) ? File.ReadAllBytes(file) : null;
-            byte[] fallback = Resource(rel);
-            byte[] result = old == null || old.AsSpan().SequenceEqual(fallback)
-                ? fallback : rel == Script ? AppendScript(old) : AppendBinder(rel, old, fallback);
-            if (rel == Script) result = RouteSidestepAttacks(result);
+            byte[] old, result;
+            try {
+                Require(!Directory.Exists(file), "Expected a file, found a directory");
+                old = File.Exists(file) ? File.ReadAllBytes(file) : null;
+                byte[] fallback = Resource(rel);
+                result = old == null || old.AsSpan().SequenceEqual(fallback)
+                    ? fallback : rel == Script ? AppendScript(old) : AppendBinder(rel, old, fallback);
+                if (rel == Script) result = RouteSidestepAttacks(result);
+            } catch (Exception ex) {
+                throw new InvalidDataException($"{file}: {ex.Message}", ex);
+            }
             if (old != null && old.AsSpan().SequenceEqual(result)) {
                 Console.WriteLine("already present");
                 continue;

@@ -72,6 +72,10 @@ extern "system" fn DllMain(hmodule: HMODULE, call_reason: u32, _reserved: *mut c
         let dll_path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
         if let Some(dir) = dll_path.parent() {
             let dir = dir.to_path_buf();
+            // Managed installs decide activation after checking the active instance.
+            if mod_path::managed(&dir) {
+                return true;
+            }
             boot::on_early_attach(dir.clone());
             // The param patch must happen before the game/ModEngine reads
             // gameparam.parambnd.dcx. Keep it off the loader lock by using a

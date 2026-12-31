@@ -81,7 +81,9 @@ extern "system" fn DllMain(hmodule: HMODULE, call_reason: u32, _reserved: *mut c
 
         logger::init(&dir_path);
         log::warn!("dll: DllMain attach, logger ready");
-        boot::on_dinput_attach(&dir_path);
+        if !mod_path::managed(&dir_path) {
+            boot::on_dinput_attach(&dir_path);
+        }
         log::warn!("dll: DllMain attach done");
 
         // Never call LoadLibrary from DllMain: it can deadlock the Windows loader and
@@ -102,13 +104,22 @@ extern "system" fn DllMain(hmodule: HMODULE, call_reason: u32, _reserved: *mut c
             log::warn!("init: chainload done in {:?}", started.elapsed());
             if mod_path::managed(&dir_path) {
                 match step_startup::managed(&dir_path) {
-                    Ok(true) if modengine_loaded => skill_page::activate_managed(),
+                    Ok(true) if modengine_loaded => {
+                        boot::on_dinput_attach(&dir_path);
+                        match mod_path::directory(&dir_path, "disable_bi_editor.enable") {
+                            Ok(marker) if !marker.is_file() => skill_page::activate_managed(),
+                            Ok(_) => log::warn!("diagnostic: BI menu editor hooks disabled"),
+                            Err(e) => log::warn!("BI menu editor disabled: {e:#}"),
+                        }
+                    }
                     result => {
                         inventory::block_native_skills();
                         if let Err(e) = result {
                             log::error!("installer: {e:#}");
                             notice::merge_failed(&format!("{e:#}"));
                         }
+                        INIT_DONE.store(true, Ordering::Release);
+                        return;
                     }
                 }
             } else if modengine_loaded {

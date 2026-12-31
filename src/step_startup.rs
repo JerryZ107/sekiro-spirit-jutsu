@@ -37,14 +37,19 @@ const STAMP: &str = "battle_instinct_step.stamp";
 use crate::ground_merge::{GROUND_STEP, merge_ground_step};
 
 pub(super) fn managed(game: &Path) -> Result<bool> {
-    let status = Command::new(game.join("BI-Setup.exe"))
+    let installer = game.join("BI-Setup.exe");
+    let output = Command::new(&installer)
         .current_dir(game)
         .creation_flags(0x0800_0000)
         .arg("startup")
         .arg(game)
-        .status()?;
+        .output()
+        .with_context(|| format!("无法启动安装器 {}", installer.display()))?;
+    let status = output.status;
     match status.code() {
         Some(0) => Ok(true),
+        // An unmanaged or explicitly disabled folder only needs ModEngine.
+        Some(13) => Ok(false),
         Some(12) => {
             crate::step_effect::verify_after_late_write();
             Ok(true)
@@ -53,7 +58,13 @@ pub(super) fn managed(game: &Path) -> Result<bool> {
             crate::notice::restart_required(status.code() == Some(11));
             Ok(false)
         }
-        _ => bail!("自动合并失败，请检查 BI-setup.log"),
+        _ => {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            if reason.trim().is_empty() {
+                bail!("{} 异常退出（{status}），没有返回错误详情", installer.display());
+            }
+            bail!("{}", reason.trim());
+        }
     }
 }
 

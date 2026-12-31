@@ -11,7 +11,13 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::PathBuf};
 
 fn main() -> Result<()> {
-    let root = PathBuf::from(std::env::args_os().nth(1).context("missing staging folder")?);
+    let mut args = std::env::args_os().skip(1);
+    let root = PathBuf::from(args.next().context("missing staging folder")?);
+    let editor = match args.next() {
+        None => true,
+        Some(flag) if flag == "--no-editor" => false,
+        _ => anyhow::bail!("unknown staging option"),
+    };
     for (file, patch) in [
         (
             "02_200_mainmenu.gfx",
@@ -20,13 +26,17 @@ fn main() -> Result<()> {
         ("02_202_equipweaponselect.gfx", skill_gfx::transform_picker),
     ] {
         let path = root.join("menu").join(file);
-        let merged = patch(&fs::read(&path)?, true)?;
-        ensure!(patch(&merged, true)? == merged, "invalid GFX merge");
-        fs::write(path, merged)?;
+        let resource = format!("menu/{file}");
+        let input = fs::read(&path).context(resource.clone())?;
+        let merged = patch(&input, editor).context(resource.clone())?;
+        ensure!(patch(&merged, editor).context(resource.clone())? == merged, "{resource}: invalid GFX merge");
+        fs::write(path, merged).context(resource)?;
     }
-    let path = root.join("action/script/c0000_transition.hks");
-    if let Some(out) = ground_merge::merge_camera_actions(&fs::read_to_string(&path)?)? {
-        fs::write(path, out)?;
+    let script = "action/script/c0000_transition.hks";
+    let path = root.join(script);
+    let input = fs::read_to_string(&path).context(script)?;
+    if let Some(out) = ground_merge::merge_camera_actions(&input).context(script)? {
+        fs::write(path, out).context(script)?;
     }
     Ok(())
 }

@@ -7,9 +7,9 @@ $exe="$root/dist/SpiritJutsu-Setup.exe"
 $dir=[IO.Directory]::CreateTempSubdirectory('BI 测试 ').FullName
 $mod="$dir/custom"
 function Check($ok,$description) { if (!$ok) { throw "$description ($dir)" } }
-function Run($mode,$lang='zh',$expect=0) {
+function Run($mode,$lang='zh',$expect=0,$selection='') {
     $path=if ($mode -eq 'startup') { "$dir/BI-Setup.exe" } else { $exe }
-    $p=Start-Process -FilePath $path -ArgumentList "$mode ""$dir"" $lang" -WindowStyle Hidden -PassThru -Wait
+    $p=Start-Process -FilePath $path -ArgumentList "$mode ""$dir"" $lang $selection" -WindowStyle Hidden -PassThru -Wait -RedirectStandardError "$dir/popup.txt"
     Check ($p.ExitCode -eq $expect) "$mode returned $($p.ExitCode), expected $expect"
 }
 function Hash($file) { (Get-FileHash -LiteralPath $file).Hash }
@@ -48,7 +48,7 @@ $b.Write("$mod/$msg",[SoulsFormats.DCX+Type]::DCX_DFLT_11000_44_9)
 $ph=Hash "$mod/$param"
 $mh=Hash "$mod/$msg"
 # A native DLL fixture stands in for a different proxy. Never load it.
-Copy-Item "$root/target/release/version.dll" "$dir/dinput8.dll"
+Copy-Item "$root/target/x86_64-pc-windows-msvc/release/version.dll" "$dir/dinput8.dll"
 Copy-Item "$dir/oo2core_6_win64.dll" "$dir/dinput8_other.dll"
 $engineHash=Hash "$root/third_party/modengine/dinput8_modengine.dll"
 $proxy=Hash "$dir/dinput8.dll"
@@ -74,7 +74,7 @@ $patched=[IO.File]::ReadAllText("$dir/modengine.ini")
 Check (($patched.Replace('useModOverrideDirectory = 1','useModOverrideDirectory = 0') -creplace 'loadUXMFiles=0\r?\n','') -ceq $original) 'unrelated INI edits'
 Check (!(Test-Path "$dir/mods")) 'wrong target'
 $state=Get-Content "$dir/BI-install.json" -Raw | ConvertFrom-Json
-Check ($state.version -eq 2 -and $state.batches.PSObject.Properties.Name.Count -eq 1) 'missing installation batch'
+Check ($state.version -eq 3 -and $state.batches.PSObject.Properties.Name.Count -eq 1) 'missing installation batch'
 Move-Item "$dir/BI-install.json" "$dir/BI-data/install.json"
 Run uninstall zh 1
 Check ((Get-Content "$dir/BI-setup.log" -Raw) -match 'mod安装日志不存在，卸载失败') 'wrong missing log error'
@@ -99,7 +99,21 @@ Run startup
 Run install en
 # A cfg-only change must not suspend native skills on this launch.
 Add-Content "$dir/battle_instinct.cfg" 'personal2: 123'
-Run startup
+$gate=[Threading.Mutex]::new($false,'Local\BattleInstinctSetup')
+try {
+    Check ($gate.WaitOne(30000)) 'setup lock unavailable'
+    try {
+        $workers=foreach ($i in 1,2) {
+            Start-Process "$dir/BI-Setup.exe" -ArgumentList "startup ""$dir""" -WindowStyle Hidden -PassThru
+        }
+        Start-Sleep -Milliseconds 750
+        foreach ($worker in $workers) { Check (!$worker.HasExited) 'duplicate startup did not wait' }
+    } finally { $gate.ReleaseMutex() }
+    foreach ($worker in $workers) {
+        Check ($worker.WaitForExit(90000) -and $worker.ExitCode -eq 0) 'queued startup failed'
+    }
+} finally { $gate.Dispose() }
+Check ((Get-Content "$dir/BI-data/watch.txt") -contains "$(Hash "$dir/battle_instinct.cfg")|battle_instinct.cfg") 'queued check skipped update'
 Check ((Get-Item "$mod/$param").LastWriteTimeUtc -eq $time) 'non-idempotent write'
 Check (!(Test-Path "$dir/dinput8_other_3.dll")) 'duplicate proxy'
 $action="$mod/chr/c0000.behbnd.dcx"
@@ -111,7 +125,9 @@ Remove-Item -LiteralPath "$dir/dinput8_other_2.dll"
 Run startup zh 11
 Check ((Hash "$dir/dinput8_other_2.dll") -eq $proxy) 'missing chain was not repaired'
 [IO.File]::WriteAllText("$dir/modengine.ini",$patched.Replace('\custom','\other')+"later=1",[Text.UTF8Encoding]::new($true))
-Run startup zh 10
+Run startup zh 13
+Check (!(Test-Path "$dir/other/$param")) 'unmanaged folder was changed'
+Run install en
 Check (Test-Path "$dir/other/$param") 'did not follow new directory'
 # Simulate another mod replacing only one original archive between launches.
 Copy-Item -LiteralPath "$Game/$msg" -Destination "$dir/other/$msg" -Force
@@ -121,10 +137,15 @@ Check ((Hash "$dir/other/$msg") -ne (Hash "$Game/$msg")) 'replacement was not pa
 $menu="$dir/other/menu/02_200_mainmenu.gfx"
 $bytes=[IO.File]::ReadAllBytes($menu)
 [IO.File]::WriteAllText($menu,'foreign')
-Run uninstall zh 1
+Run startup zh 1
+$reason=[IO.File]::ReadAllText("$dir/popup.txt")
+Check ($reason.Contains('02_200_mainmenu.gfx') -and $reason.Contains('BI-setup.log') -and
+    $reason.Contains('Caused by:') -and ([IO.File]::ReadAllText("$dir/BI-setup.log").Contains($reason.Trim().Split("`n")[0].Trim()))) 'missing startup conflict detail'
+Check ([IO.File]::ReadAllText($menu) -eq 'foreign') 'menu conflict overwritten'
+Run uninstall zh 1 "custom other"
 Check ((Test-Path "$dir/dinput8.dll") -and [IO.File]::ReadAllText($menu) -eq 'foreign') 'partial uninstall'
 [IO.File]::WriteAllBytes($menu,$bytes)
-Run uninstall
+Run uninstall zh 0 "custom other"
 Check (!(Test-Path "$dir/BI-install.json") -and !(Test-Path "$dir/BI-data") -and !(Test-Path "$dir/BI-backups")) 'installer residue'
 Check ((Test-Path "$mod") -and !(Test-Path "$mod/chr") -and !(Test-Path "$dir/other/chr")) 'directory cleanup'
 Check ((Hash "$mod/$param") -eq $ph -and (Hash "$mod/$msg") -eq $mh) 'restore mismatch'
@@ -152,6 +173,7 @@ Check ((Hash "$dir/dinput8.dll") -eq $engineHash -and (Hash "$dir/modengine.ini"
 Run install
 $old=Get-Content "$dir/BI-install.json" -Raw | ConvertFrom-Json -AsHashtable
 $old.version=1
+Remove-Item -LiteralPath "$dir/mods/.spirit-jutsu.json"
 foreach ($key in 'batches','directories','watchFile') { $old.Remove($key) }
 $old | ConvertTo-Json -Depth 10 | Set-Content "$dir/BI-data/install.json"
 Remove-Item -LiteralPath "$dir/BI-install.json"

@@ -37,4 +37,12 @@
       <HintPath>..\..\Smithbox\Smithbox.Release\Output\DotNext.Unsafe.dll</HintPath>
     </Reference>
   </ItemGroup>
+  <ItemGroup Condition="'$(InstallerCore)' == 'true'">
+    <Compile Remove="Program.cs" />
+    <Compile Include="../installer/core/*.cs;../../target/installer-core/PaperParams.cs" />
+    <EmbeddedResource Include="../../target/installer-core/skills.json" LogicalName="skills.json" />
+    <Reference Include="SoulsFormats" Aliases="legacy">
+      <HintPath>../../tools.must-gitignore/3-DSA 4.9.9/SoulsFormats.dll</HintPath>
+    </Reference>
+  </ItemGroup>
 </Project>

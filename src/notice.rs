@@ -70,7 +70,7 @@ pub(super) fn restart_required(loader: bool) {
 pub(super) fn merge_failed(reason: &str) {
     let title = wide("魄术 · SPIRIT JUTSU");
     let text = wide(&format!(
-        "自动合并已停止 / Automatic merge stopped.\n{reason}\nBI-setup.log"
+        "自动合并已停止 / Automatic merge stopped.\n\n{reason}"
     ));
     unsafe {
         let _ = MessageBoxW(

@@ -3,30 +3,41 @@ param([string]$Game='D:\game\steam\steamapps\common\Sekiro',[switch]$ReusePayloa
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Set-Location $root
-$zip="$root/target/installer.zip"
+$zip="$root/target/installer-core.zip"
+# A cached helper must match the current C# sources and shared patch data.
+$inputs=@('tools/installer/core/*.cs','tools/installer/prepare-core.ps1','tools/ashina_step/*.cs',
+    'tools/ashina_step/*.csproj','tools/ashina_step/*.hks','tools/ashina_step/build_native_skills.ps1',
+    'tools/patch_paper_params.ps1','tools/installer/build.ps1')
+if ($ReusePayload) {
+    $helper=Get-Item target/core-publish/AshinaStep.exe -ErrorAction SilentlyContinue
+    if (!$helper -or !(Test-Path $zip) -or (Get-ChildItem $inputs | Where-Object LastWriteTimeUtc -gt $helper.LastWriteTimeUtc)) {
+        $ReusePayload=$false
+    }
+}
+# Keep the static CRT local to the installer build, including the staging helper.
+$priorFlags=$env:RUSTFLAGS
+try {
+    $env:RUSTFLAGS="$priorFlags -C target-feature=+crt-static".Trim()
+    cargo build --target x86_64-pc-windows-msvc --release --workspace
+    if ($LASTEXITCODE) { throw 'Rust build failed' }
+} finally { $env:RUSTFLAGS=$priorFlags }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (!$ReusePayload) {
-    cargo build --release --workspace
-    if ($LASTEXITCODE) { throw 'Rust build failed' }
     $dotnet="$root/sekmod-tools/dotnet10/dotnet.exe"
     if (!(Test-Path $dotnet)) { $dotnet='dotnet' }
-    & $dotnet publish tools/ashina_step/AshinaStep.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o target/step-installer
+    & "$PSScriptRoot/prepare-core.ps1"
+    & $dotnet publish -p:InstallerCore=true tools/ashina_step/AshinaStep.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o target/core-publish
     if ($LASTEXITCODE) { throw 'AshinaStep build failed' }
     [IO.File]::WriteAllBytes($zip,[byte[]]@())
 }
 $archive=[IO.Compression.ZipFile]::Open($zip,'Update')
 function Add-Payload($src,$name) {
     $archive.GetEntry($name)?.Delete()
-    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,[IO.Path]::GetFullPath($src),$name,'Fastest') | Out-Null
+    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,[IO.Path]::GetFullPath($src),$name,'Optimal') | Out-Null
 }
 try {
     if (!$ReusePayload) {
-        foreach ($f in Get-ChildItem -LiteralPath $PSHOME -File -Recurse) {
-            $rel=[IO.Path]::GetRelativePath($PSHOME,$f.FullName).Replace('\','/')
-            if ($rel -notmatch '^(preview/|Modules/(Pester|PSReadLine)/)') { Add-Payload $f.FullName "shell/$rel" }
-        }
-        Add-Payload 'target/step-installer/AshinaStep.exe' 'AshinaStep.exe'
-        Add-Payload 'tools.must-gitignore/3-DSA 4.9.9/SoulsFormats.dll' 'SoulsFormats.dll'
+        Add-Payload 'target/core-publish/AshinaStep.exe' 'AshinaStep.exe'
         foreach ($def in 'SkillParam','EquipParamWeapon','ItemLotParam') {
             Add-Payload "Smithbox/src/Smithbox.Data/Assets/PARAM/SDT/Defs/$def.xml" "$def.xml"
         }
@@ -52,15 +63,15 @@ try {
         }
         Add-Payload $source "base/$file"
     }
-    Add-Payload 'target/release/sekiro_battle_instinct.dll' 'dinput8.dll'
-    Add-Payload 'target/release/version.dll' 'version.dll'
-    Add-Payload 'target/release/bi-stage.exe' 'bi-stage.exe'
+    Add-Payload 'target/x86_64-pc-windows-msvc/release/sekiro_battle_instinct.dll' 'dinput8.dll'
+    Add-Payload 'target/x86_64-pc-windows-msvc/release/version.dll' 'version.dll'
+    Add-Payload 'target/x86_64-pc-windows-msvc/release/bi-stage.exe' 'bi-stage.exe'
     Add-Payload 'res/battle_instinct_zh.cfg' 'zh.cfg'
     Add-Payload 'res/battle_instinct.cfg' 'en.cfg'
-    Add-Payload 'tools/installer/loader.ps1' 'loader.ps1'
-    foreach ($file in 'tools/auto_alt_tab.ps1','tools/patch_paper_params.ps1','tools/ashina_step/build_native_skills.ps1','third_party/modengine/dinput8_modengine.dll','third_party/modengine/modengine.ini','tools/installer/setup.ps1','THIRD_PARTY_NOTICES.md') {
+    foreach ($file in 'tools/auto_alt_tab.ps1','third_party/modengine/dinput8_modengine.dll','third_party/modengine/modengine.ini','THIRD_PARTY_NOTICES.md') {
         Add-Payload $file (Split-Path $file -Leaf)
     }
 } finally { $archive.Dispose() }
-& "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /out:dist\SpiritJutsu-Setup.exe /resource:target\installer.zip,payload /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll tools\installer\Launcher.cs
+[IO.Directory]::CreateDirectory("$root/dist") | Out-Null
+& "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /out:dist\SpiritJutsu-Setup.exe /resource:target\installer-core.zip,payload /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll tools\installer\Launcher.cs
 if ($LASTEXITCODE) { throw 'Launcher build failed' }
