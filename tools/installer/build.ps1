@@ -33,7 +33,9 @@ if (!$ReusePayload) {
 $archive=[IO.Compression.ZipFile]::Open($zip,'Update')
 function Add-Payload($src,$name) {
     $archive.GetEntry($name)?.Delete()
-    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,[IO.Path]::GetFullPath($src),$name,'Optimal') | Out-Null
+    # Set-Location does not change the process working directory used by .NET.
+    $sourcePath=[IO.Path]::GetFullPath($src,$root)
+    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$sourcePath,$name,'Optimal') | Out-Null
 }
 try {
     if (!$ReusePayload) {

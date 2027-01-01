@@ -84,6 +84,7 @@ partial class Setup
         foreach (string r in Resources)
         {
             var n = mods + "/" + r;
+            if (r == TabAtlas[0] && CorrectTabLayout(mods, n, fixTabs, retired)) continue;
             if (TabAtlas.Contains(r) || r == Shop && !fixTabs)
             {
                 if (!state.files.TryGetValue(n, out var prior)) continue;
