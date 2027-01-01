@@ -16,6 +16,8 @@
 //! | `facing_off.enable` | leave the facing completely alone (observe vanilla behaviour) |
 
 pub mod pseudo_lock;
+mod action_reference;
+pub(crate) mod direction;
 
 use std::{
     ffi::c_void,

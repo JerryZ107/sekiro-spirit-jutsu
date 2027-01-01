@@ -48,6 +48,7 @@ pub struct Mod {
     disable_block: bool,
     realign: RealignCfg,
     realign_cooldown: u16,
+    direction_trace: crate::features::facing_probe::direction::Trace,
     action_frame: ActionFrame,
     direction: DirectionBuffer,
     /// Crouch is a pulse action on some binds; learn the physical key so the
@@ -105,6 +106,7 @@ impl Mod {
             disable_block: false,
             realign: realign_cfg_from_text(&cfg_text),
             realign_cooldown: 0,
+            direction_trace: Default::default(),
         };
         modification.refresh_combo_masks();
         Ok(modification)
@@ -174,6 +176,7 @@ impl Mod {
     /// Gameplay processing is paused (menu/overlay): stop forcing the pseudo
     /// lock so the next gameplay frame re-arms it from the current switch.
     pub fn pause_facing(&mut self) {
+        self.direction_trace = Default::default();
         self.combat_art.clear_fire();
         self.combat_art.clear_queued();
         crate::features::facing_probe::pseudo_lock::set_enabled(false);
@@ -620,7 +623,9 @@ impl Mod {
             || matches!(self.prosthetic.hold_tool_tail, Some(ToolTail::Grapple));
         input_handler.action = simulate_grapple(input_handler.action, self.realign.interact_grapple && !reserved);
 
-        if crate::features::facing_probe::pseudo_lock::virtual_active() {
+        let virtual_lock = crate::features::facing_probe::pseudo_lock::virtual_active();
+        self.direction_trace.tick(input_handler.action, stick, [w_down, d_down, s_down, a_down], virtual_lock);
+        if virtual_lock {
             input_handler.action = mark_virtual_action(input_handler.action);
         }
 
@@ -652,10 +657,9 @@ fn simulate_grapple(action: u64, enabled: bool) -> u64 {
     }
 }
 
-// The HKS reads this continuously so buffered requests see the current lock
-// mode even after the jump/dodge button has been released.
+// Only wall dispatch needs the pseudo-lock marker. Preserve occupied channels.
 fn mark_virtual_action(action: u64) -> u64 {
-    if action & (7 << 22) == 0 { action | (1 << 23) } else { action }
+    if action & (63 << 22) == 0 { action | (1 << 23) } else { action }
 }
 
 // The input handler measures duration for all 33 action channels. The player
@@ -1117,7 +1121,7 @@ mod availability_tests {
     fn virtual_marker_does_not_change_ashina_or_action_bits() {
         for input in [0, JUMP, SPRINT, DODGE, ATTACK] {
             assert_eq!(mark_virtual_action(input), input | (1 << 23));
-            for mask in 1..8 {
+            for mask in 1..64 {
                 let occupied = input | (mask << 22);
                 assert_eq!(mark_virtual_action(occupied), occupied);
             }

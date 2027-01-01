@@ -460,6 +460,11 @@ fn modify(path: &Path) {
         };
         let facing_logging = marker("facing_probe.enable");
         let facing_dump = marker("facing_dump.enable");
+        if marker("direction_trace.enable") {
+            if let Err(e) = features::facing_probe::direction::install() {
+                log::warn!("DIRECTION HKS sampling unavailable: {e:#}");
+            }
+        }
         load_console::print_line("安装朝向钩子…");
         match features::facing_probe::install(facing_logging) {
             Ok(()) => load_console::print_line(&format!(

@@ -1,0 +1,21 @@
+            -- BI pseudo-lock step v2
+            if env(1108, 23) > 0 and env(1108, 22) <= 0 then
+                local sector = 0
+                if env(1108, 24) > 0 then sector = sector + 1 end
+                if env(1108, 25) > 0 then sector = sector + 2 end
+                if env(1108, 26) > 0 then sector = sector + 4 end
+                if env(1108, 27) > 0 then sector = sector + 8 end
+                if sector >= 1 and sector <= 8 then
+                    stickLevel = 1
+                    stickAngle = (sector - 1) * 45
+                    if stickAngle > 180 then stickAngle = stickAngle - 360 end
+                    -- The native four-way selector excludes exactly -45.
+                    if stickAngle == -45 then stickAngle = -44.99 end
+                else
+                    stickLevel = hkbGetVariable("MoveSpeedLevel")
+                    stickAngle = 0
+                    if stickLevel > 0 then
+                        stickAngle = hkbGetVariable("MoveAngle")
+                    end
+                end
+            end

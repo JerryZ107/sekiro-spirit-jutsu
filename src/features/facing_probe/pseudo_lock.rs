@@ -59,6 +59,7 @@ static APPLIED: AtomicU64 = AtomicU64::new(0);
 
 pub fn install() -> Result<()> {
     ensure!(super::ENABLED.load(Ordering::Acquire), "相机钩子不可用");
+    super::action_reference::install()?;
     for (address, prefix) in [(POSITION, POSITION_PREFIX), (HEIGHT, HEIGHT_PREFIX)] {
         ensure!(
             crate::hook_target_ready(address, prefix),
@@ -86,6 +87,7 @@ pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Release);
     if !enabled {
         VIRTUAL_ACTIVE.store(false, Ordering::Release);
+        super::action_reference::clear();
     }
 }
 
@@ -95,6 +97,8 @@ fn state_locked(manager: usize) -> bool {
 
 unsafe extern "system" fn update_detour(manager: usize, dt: f32, arg: usize) {
     let Some(original) = ORIGINAL.get().copied() else { return };
+    // Withdraw the last sample before native target selection (including real lock acquisition).
+    super::action_reference::clear();
     let active = ENABLED.load(Ordering::Acquire) && !super::realign_disabled();
     let real_before = state_locked(manager);
     if active && manager != 0 && !real_before {
@@ -105,39 +109,78 @@ unsafe extern "system" fn update_detour(manager: usize, dt: f32, arg: usize) {
         }
     }
     unsafe { original(manager, dt, arg) };
-    let applied = active && manager != 0 && !state_locked(manager)
+    let applied = active && ENABLED.load(Ordering::Acquire) && manager != 0 && !state_locked(manager)
         && game::player_ins().is_some_and(|player| unsafe { apply(player) });
     VIRTUAL_ACTIVE.store(applied, Ordering::Release);
 }
 
-/// Point the player's lock fields at the virtual target ahead of the camera.
-unsafe fn apply(player: *mut u8) -> bool {
+// Same geometry for the manager and native action dispatch. No writes here.
+unsafe fn sample_point(player: *mut u8, ctrl: usize) -> Option<(Point, f32)> {
+    let mut origin = Point([0.; 4]);
+    unsafe { std::mem::transmute::<usize, Position>(POSITION)(ctrl as *mut u8, &mut origin) };
+    let height = unsafe { std::mem::transmute::<usize, Height>(HEIGHT)(player) };
     let camera = CAMERA.load(Ordering::Acquire);
     if camera == 0 {
-        return false;
+        return None;
     }
+    let yaw = unsafe { super::read_f32(camera + game::CAMERA_YAW_OFFSET) };
+    virtual_point(origin, height, yaw).map(|point| (point, yaw))
+}
+
+fn input_module(player: *mut u8) -> Option<usize> {
+    let registry = unsafe { player.add(game::PLAYER_MODULE_REGISTRY_OFFSET).cast::<*const u8>().read() };
+    if registry.is_null() { return None; }
+    let input = unsafe { registry.add(0x80).cast::<usize>().read() };
+    (input != 0).then_some(input)
+}
+
+// Recheck ownership on the action thread. Never use a saved player pointer
+// after a world change, or a previous target after losing virtual lock.
+pub(super) fn action_point(input: usize, published: [f32; 4]) -> Option<([f32; 4], Option<f32>)> {
+    let player = game::player_ins()?;
+    if input_module(player)? != input || unsafe { player.add(PLAYER_LOCKED_OFFSET).read() } == 0
+        || module_forces_unlocked(player) {
+        return None;
+    }
+    let ctrl = unsafe { player.add(game::CHR_CTRL_OFFSET).cast::<usize>().read() };
+    if ctrl == 0 { return None; }
+    let sampled = unsafe { sample_point(player, ctrl) };
+    Some(action_sample(published, sampled))
+}
+
+fn action_sample(published: [f32; 4], live: Option<(Point, f32)>) -> ([f32; 4], Option<f32>) {
+    match live {
+        Some((point, yaw)) => (point.0, Some(yaw.to_degrees())),
+        None => (published, None),
+    }
+}
+
+/// Point the player's lock fields at the virtual target ahead of the camera.
+unsafe fn apply(player: *mut u8) -> bool {
     let ctrl = unsafe { (player.add(game::CHR_CTRL_OFFSET) as *const usize).read() };
     if ctrl == 0 {
         return false;
     }
-    let yaw = unsafe { super::read_f32(camera + game::CAMERA_YAW_OFFSET) };
-    if !yaw.is_finite() {
+    if module_forces_unlocked(player) {
+        // The native manager may not rewrite this byte on an unlocked
+        // frame. Undo our previous locked movement branch immediately.
+        unsafe { (ctrl as *mut u8).add(CHR_CTRL_LOCKED_OFFSET).write(1) };
         return false;
     }
-    let mut origin = Point([0.; 4]);
-    unsafe { std::mem::transmute::<usize, Position>(POSITION)(ctrl as *mut u8, &mut origin) };
-    let height = unsafe { std::mem::transmute::<usize, Height>(HEIGHT)(player) };
-    let Some(point) = virtual_point(origin, height, yaw) else { return false };
+    let Some((point, yaw)) = (unsafe { sample_point(player, ctrl) }) else { return false };
 
     unsafe {
         (player.add(PLAYER_LOCK_POINT_OFFSET) as *mut [f32; 4]).write_unaligned(point.0);
         player.add(PLAYER_LOCKED_OFFSET).write(1);
-        let forced = module_forces_unlocked(player);
         (ctrl as *mut u8)
             .add(CHR_CTRL_LOCKED_OFFSET)
-            .write(u8::from(forced));
+            .write(0);
     }
     let n = APPLIED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // Same input module passed as argument 4 by the native action dispatcher.
+    if let Some(input) = input_module(player) {
+        super::action_reference::publish(input, point.0);
+    }
     if n < 4 || n % 600 == 0 {
         log::info!("PSEUDO_LOCK applied={n} yaw={:.2}deg", yaw.to_degrees());
     }
@@ -167,6 +210,21 @@ fn virtual_point(origin: Point, height: f32, camera: f32) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_refresh_uses_latest_origin_and_camera_without_changing_range() {
+        let previous = [0., 1.5, 5., 1.];
+        for angle in [-179.9_f32, -90., -7.53, 0., 6.79, 90., 179.9] {
+            let yaw = angle.to_radians();
+            let point = virtual_point(Point([2., 3., -4., 1.]), 1.5, yaw).unwrap();
+            let ([x,y,z,_], logged) = action_sample(previous, Some((point, yaw)));
+            assert!(((x-2.).hypot(z+4.) - 5.).abs() < 1e-5);
+            assert!(((x-2.).atan2(z+4.) - yaw).abs() < 1e-5);
+            assert_eq!(y, 4.5);
+            assert!((logged.unwrap()-angle).abs() < 1e-4);
+        }
+        assert_eq!(action_sample(previous, None), (previous, None));
+    }
     use super::super::wrap_pi;
     use std::f32::consts::{FRAC_PI_2, PI};
 
