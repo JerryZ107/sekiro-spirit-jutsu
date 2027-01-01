@@ -2,11 +2,9 @@
 
 [简体中文](README.md) | **English**
 
-## 1. MOD Changelog
+## 1. Changes from the Original Game
 
-The installer sets the height of three shop icons to 142 to keep the Inventory tabs aligned. For a known high-resolution menu layout and its matching texture pack, it also restores the three source coordinates and leaves the textures intact. To skip the fix, create an empty file named `disable_bi_tab_atlas.enable` in the affected mod folder and run the installer again.
-
-Select a Combat Art in Skills or Equipment, or a Prosthetic Tool in Inventory. Press **F** to reach the third details page and edit its combo. The floating editor and F6/F7 shortcuts have been removed.
+Select a Combat Art in Skills or Equipment, or a Prosthetic Tool in Inventory. Press **F** to reach the third details page and edit its combo.
 
 ![SpiritJutsu changelog](announcement_en.jpg)
 
